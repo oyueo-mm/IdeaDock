@@ -33,3 +33,15 @@ export async function answer(page: Page, text: string) {
   await dialog.locator("button[type=submit]").click();
   await expect(dialog).toHaveCount(0);
 }
+/** Waits for color fades to end, so contrast is measured on final colors. */
+export async function settled(page: Page) {
+  await page.evaluate(async () => {
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await Promise.allSettled(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getTiming().iterations !== Infinity)
+        .map((a) => a.finished),
+    );
+  });
+}

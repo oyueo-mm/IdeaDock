@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { answer, createIdea, openNav, openData } from "./helpers";
+import { answer, createIdea, openNav, openData, settled } from "./helpers";
 import { docxFixture } from "../support/docx-fixture";
 import AxeBuilder from "@axe-core/playwright";
 async function folder(page: Page, name: string) {
@@ -272,6 +272,7 @@ test("Word preview preserves paragraphs and images and does not write on selecti
   expect(
     await page.evaluate(() => localStorage.getItem("ideadock:data:demo")),
   ).toBeNull();
+  await settled(page);
   expect(
     (
       await new AxeBuilder({ page })

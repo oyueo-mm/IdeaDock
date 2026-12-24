@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { makeIdea } from "../../src/lib/model";
-import { answer, openNav } from "./helpers";
+import { answer, openNav, settled } from "./helpers";
 
 const ideas = [
   {
@@ -23,7 +23,8 @@ const ideas = [
 const rows = (page: Page) => page.locator("article.idea-row");
 const search = (page: Page) =>
   page.getByRole("searchbox", { name: "아이디어 검색" });
-const axe = async (page: Page) =>
+const axe = async (page: Page) => {
+  await settled(page);
   expect(
     (
       await new AxeBuilder({ page })
@@ -31,6 +32,7 @@ const axe = async (page: Page) =>
         .analyze()
     ).violations,
   ).toEqual([]);
+};
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(
@@ -162,7 +164,6 @@ test("signed-out page and settings pass WCAG checks in both themes", async ({
   await page.getByRole("button", { name: "작업 공간 설정" }).click();
   for (const theme of ["다크", "라이트"]) {
     await page.getByRole("button", { name: theme, exact: true }).click();
-    await page.waitForTimeout(200);
     await axe(page);
   }
   await page.getByRole("button", { name: "체험 모드 나가기" }).click();

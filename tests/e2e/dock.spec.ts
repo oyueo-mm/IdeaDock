@@ -1,4 +1,4 @@
-import { createIdea, openNav } from "./helpers";
+import { createIdea, openNav, settled } from "./helpers";
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 test.beforeEach(async ({ page }) => {
@@ -89,6 +89,7 @@ test("workspace and editor pass automated WCAG checks", async ({ page }) => {
   await expect(
     page.getByRole("textbox", { name: "아이디어 본문" }),
   ).toBeVisible();
+  await settled(page);
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
     .analyze();
@@ -97,6 +98,7 @@ test("workspace and editor pass automated WCAG checks", async ({ page }) => {
   await page.reload();
   await page.getByRole("button", { name: "체험 모드 열기" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await settled(page);
   const darkResults = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
     .analyze();
@@ -245,7 +247,8 @@ test("JSON import validates in an accessible modal without changing existing dat
   expect(
     await page.evaluate(() => localStorage.getItem("ideadock:data:demo")),
   ).toBe(before);
-  const check = async () =>
+  const check = async () => {
+    await settled(page);
     expect(
       (
         await new AxeBuilder({ page })
@@ -253,6 +256,7 @@ test("JSON import validates in an accessible modal without changing existing dat
           .analyze()
       ).violations,
     ).toEqual([]);
+  };
   await check();
   await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
   await check();
