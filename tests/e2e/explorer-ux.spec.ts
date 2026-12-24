@@ -5,6 +5,7 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
+import { answer } from "./helpers";
 import { mockDrive } from "../support/mock-drive";
 import { seedDrive } from "../support/seed-drive";
 import type { Idea } from "../../src/lib/model";
@@ -433,8 +434,8 @@ test("right-click on empty space creates folders and ideas where you are", async
 
   // At the root a new folder is created in the root.
   await rightClickBlank();
-  page.once("dialog", (d) => d.accept("루트 새 폴더"));
   await menu.getByRole("menuitem", { name: "새 폴더", exact: true }).click();
+  await answer(page, "루트 새 폴더");
   await expect(
     folderRows(page).filter({ hasText: "루트 새 폴더" }),
   ).toBeVisible();
@@ -451,8 +452,8 @@ test("right-click on empty space creates folders and ideas where you are", async
     .locator(".idea-summary")
     .dblclick();
   await rightClickBlank();
-  page.once("dialog", (d) => d.accept("안쪽 폴더"));
   await menu.getByRole("menuitem", { name: "새 폴더", exact: true }).click();
+  await answer(page, "안쪽 폴더");
   await expect(folderRows(page).filter({ hasText: "안쪽 폴더" })).toBeVisible();
   await expect
     .poll(() => savedFolder(api, "안쪽 폴더")?.parent_id, { timeout: 20_000 })
@@ -529,10 +530,10 @@ test("right-click on a folder offers the folder menu in the list and the tree", 
     "이동",
     "삭제",
   ]);
-  page.once("dialog", (d) => d.accept("하위 폴더 가"));
   await menu
     .getByRole("menuitem", { name: "이 폴더 안에 새 폴더", exact: true })
     .click();
+  await answer(page, "하위 폴더 가");
   await expect(
     folderRows(page).filter({ hasText: "하위 폴더 가" }),
   ).toBeVisible();
@@ -548,10 +549,10 @@ test("right-click on a folder offers the folder menu in the list and the tree", 
     .locator(".folder-tree-row")
     .filter({ hasText: "폴더 2" })
     .click({ button: "right" });
-  page.once("dialog", (d) => d.accept("하위 폴더 나"));
   await menu
     .getByRole("menuitem", { name: "이 폴더 안에 새 폴더", exact: true })
     .click();
+  await answer(page, "하위 폴더 나");
   await expect
     .poll(() => savedFolder(api, "하위 폴더 나")?.parent_id, {
       timeout: 20_000,
@@ -577,12 +578,12 @@ test("the list header is compact and the detail panel packs its sections", async
   // The dedicated quick-capture row takes space below the title without overlap.
   expect(header.height).toBeLessThan(180);
   const titleBox = await box(page.locator(".list-title-row h1"));
-  const captureBox = await box(page.getByRole("textbox", { name: "아이디어 빠른 추가" }));
+  const captureBox = await box(
+    page.getByRole("textbox", { name: "아이디어 빠른 추가" }),
+  );
   expect(captureBox.y).toBeGreaterThan(titleBox.y + titleBox.height);
   expect((await box(rows(page).first())).y).toBeLessThan(mobile ? 265 : 255);
-  expect((await box(page.locator(".topbar"))).height).toBeLessThanOrEqual(
-    mobile ? 48 : 40,
-  );
+  expect((await box(page.locator(".topbar"))).height).toBeLessThanOrEqual(52);
   // No control in the header overlaps another.
   const parts = [
     page.locator(".list-title-row h1"),

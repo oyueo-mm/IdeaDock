@@ -1,3 +1,4 @@
+import { ideaText, matchesText, searchTerms } from "./search";
 export type IdeaLink = {
   id: string;
   type: "website" | "github";
@@ -87,16 +88,23 @@ export function normalizeIdeaUrl(input: string): string | null {
   const candidate = hasScheme ? value : `https://${value}`;
   try {
     const url = new URL(candidate);
-    if (!["https:", "http:"].includes(url.protocol) || !url.hostname ||
-        url.username || url.password || !url.hostname.includes(".") &&
-        url.hostname !== "localhost") return null;
+    if (
+      !["https:", "http:"].includes(url.protocol) ||
+      !url.hostname ||
+      url.username ||
+      url.password ||
+      (!url.hostname.includes(".") && url.hostname !== "localhost")
+    )
+      return null;
     return hasScheme ? value : url.toString();
   } catch {
     return null;
   }
 }
 export function inferLinkType(url: string): IdeaLink["type"] {
-  return new URL(url).hostname.toLowerCase() === "github.com" ? "github" : "website";
+  return new URL(url).hostname.toLowerCase() === "github.com"
+    ? "github"
+    : "website";
 }
 export function validUrl(value: string) {
   try {
@@ -151,7 +159,7 @@ export function selectIdeas(
   query: string,
   sort: string,
 ) {
-  const q = query.toLocaleLowerCase();
+  const terms = searchTerms(query);
   return ideas
     .filter(
       (i) =>
@@ -160,9 +168,7 @@ export function selectIdeas(
         (filter !== "completed" || i.is_completed) &&
         (filter !== "pinned" || i.is_pinned) &&
         (!tag || i.tags.includes(tag)) &&
-        `${i.title} ${i.plain_text} ${i.tags.join(" ")}`
-          .toLocaleLowerCase()
-          .includes(q),
+        (!terms.length || matchesText(ideaText(i), terms)),
     )
     .sort(
       (a, b) =>

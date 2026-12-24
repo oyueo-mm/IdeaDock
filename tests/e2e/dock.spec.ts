@@ -148,9 +148,7 @@ test("removed inputs and shortcuts, data menu, backup and offline notice", async
   page,
   context,
 }) => {
-  await expect(
-    page.locator(".quick-add, .search-field, .filter-tabs, kbd"),
-  ).toHaveCount(0);
+  await expect(page.locator(".quick-add, .filter-tabs, kbd")).toHaveCount(0);
   const ignored = await page.evaluate(() =>
     [
       { key: "n" },
@@ -308,9 +306,13 @@ test("image paste/upload, enlargement and deletion", async ({ page }) => {
   await expect(thumbnail).toHaveCount(0);
 });
 
-test("details appear only for selection, quick capture stays in the list", async ({ page }, testInfo) => {
+test("details appear only for selection, quick capture stays in the list", async ({
+  page,
+}, testInfo) => {
   const details = page.getByRole("complementary", { name: "아이디어 상세" });
-  const toggle = page.getByRole("button", { name: "오른쪽 패널 열기 또는 접기" });
+  const toggle = page.getByRole("button", {
+    name: "오른쪽 패널 열기 또는 접기",
+  });
   await expect(details).toHaveCount(0);
   await expect(toggle).toHaveCount(0);
   await createIdea(page, "패널 테스트");
@@ -321,7 +323,9 @@ test("details appear only for selection, quick capture stays in the list", async
   await expect(capture).toBeVisible();
   await capture.fill("즉시 추가한 아이디어");
   await capture.press("Enter");
-  const row = page.getByRole("article").filter({ hasText: "즉시 추가한 아이디어" });
+  const row = page
+    .getByRole("article")
+    .filter({ hasText: "즉시 추가한 아이디어" });
   await expect(row).toBeVisible();
   await expect(details).toHaveCount(0);
   await row.locator(".idea-summary").click();

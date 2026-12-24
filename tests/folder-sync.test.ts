@@ -33,6 +33,8 @@ vi.mock("../src/lib/local-db", async (importOriginal) => {
       get: async (key: string) => state.repo?.db.get(key),
       set: async (key: string, value: unknown) =>
         state.repo?.db.set(key, value),
+      update: async (key: string, change: (stored: unknown) => unknown) =>
+        state.repo?.db.set(key, change(await state.repo.db.get(key))),
     },
   };
 });

@@ -1,17 +1,29 @@
 "use client";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ArrowDownUp,
   ArrowLeft,
+  Check,
   CheckCheck,
+  Cloud,
+  CloudOff,
   Copy,
   ExternalLink,
   FileText,
+  FolderClosed,
   GitBranch,
   Hash,
   ImagePlus,
   Inbox,
+  LayoutGrid,
   Lightbulb,
+  List,
   LoaderCircle,
   LogOut,
   Menu,
@@ -23,6 +35,7 @@ import {
   Pin,
   Plus,
   RotateCcw,
+  Search,
   Settings2,
   Sun,
   Trash2,
@@ -44,7 +57,9 @@ import { supabase } from "@/lib/supabase";
 import Editor from "./editor";
 import IdeaWorkflow from "./idea-workflow";
 import { useFolders } from "@/lib/use-folders";
-import { folderTrashed } from "@/lib/folders";
+import { folderPath, folderTrashed } from "@/lib/folders";
+import { tagColor } from "@/lib/search";
+import Dialogs, { askConfirm, askText } from "./dialogs";
 import {
   useExplorer,
   FolderTree,
@@ -101,13 +116,18 @@ export default function Dock() {
     [mobileNav, setMobileNav] = useState(false),
     [settings, setSettings] = useState(false),
     [theme, setTheme] = useState("system"),
-     [letterSpacing, setLetterSpacing] = useState("normal"),
-     [quickTitle, setQuickTitle] = useState("");
+    [letterSpacing, setLetterSpacing] = useState("normal"),
+    [quickTitle, setQuickTitle] = useState("");
   const current = ideas.find((i) => i.id === selected),
     active = ideas.filter(
       (i) => !i.deleted_at && !folderTrashed(folderStore.folders, i.folder_id),
     ),
     tags = Array.from(new Set(active.flatMap((i) => i.tags))).sort();
+  const [search, setSearch] = useState("");
+  const query = useDeferredValue(search.trim());
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [view, setView] = useState<"list" | "grid">("list");
+  const [allTags, setAllTags] = useState(false);
   const [zoom, setZoom] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
   const [focusTitle, setFocusTitle] = useState<string | null>(null);
@@ -123,6 +143,7 @@ export default function Dock() {
     filter,
     tag,
     sort,
+    query,
     onOpen: open,
     onClear: clearDetail,
     onError: store.setError,
@@ -168,7 +189,10 @@ export default function Dock() {
           ),
         });
       setTheme(localStorage.getItem("ideadock:theme") || "system");
-       setLetterSpacing(localStorage.getItem("ideadock:letter-spacing") || "normal");
+      if (localStorage.getItem("ideadock:view") === "grid") setView("grid");
+      setLetterSpacing(
+        localStorage.getItem("ideadock:letter-spacing") || "normal",
+      );
     } catch {}
     setLoaded(true);
   }, []);
@@ -192,10 +216,40 @@ export default function Dock() {
     media.addEventListener("change", apply);
     return () => media.removeEventListener("change", apply);
   }, [theme, loaded]);
-   useEffect(() => {
-     if (!loaded) return;
-     try { localStorage.setItem("ideadock:letter-spacing", letterSpacing); } catch {}
-   }, [letterSpacing, loaded]);
+  useEffect(() => {
+    if (!loaded) return;
+    try {
+      localStorage.setItem("ideadock:letter-spacing", letterSpacing);
+    } catch {}
+  }, [letterSpacing, loaded]);
+  useEffect(() => {
+    if (!loaded) return;
+    try {
+      localStorage.setItem("ideadock:view", view);
+    } catch {}
+  }, [view, loaded]);
+  useEffect(() => {
+    // "/" is free in every browser; Ctrl+K and Ctrl+N stay with the browser.
+    const slash = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      if (
+        e.key !== "/" ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        target.isContentEditable ||
+        target.closest("input,textarea,select") ||
+        document.querySelector('[role="dialog"]') ||
+        !searchRef.current
+      )
+        return;
+      e.preventDefault();
+      searchRef.current.focus();
+      searchRef.current.select();
+    };
+    window.addEventListener("keydown", slash);
+    return () => window.removeEventListener("keydown", slash);
+  }, []);
   useEffect(() => {
     const pop = () => {
       const id = new URLSearchParams(location.hash.slice(1)).get("idea");
@@ -249,7 +303,7 @@ export default function Dock() {
   }
   function clearDetail() {
     setSelected(null);
-    setLayout((prev) => prev.right ? { ...prev, right: false } : prev);
+    setLayout((prev) => (prev.right ? { ...prev, right: false } : prev));
     history.replaceState(null, "", location.pathname);
   }
   function close() {
@@ -258,6 +312,7 @@ export default function Dock() {
   function add() {
     const idea = store.create("제목 없는 아이디어");
     if (idea) {
+      setSearch("");
       setTag("");
       setFilter("all");
       if (explorer.folderId) update({ ...idea, folder_id: explorer.folderId });
@@ -367,17 +422,89 @@ export default function Dock() {
       throw error;
     }
   }
+  async function discardDraft(id: string) {
+    if (
+      await askConfirm({
+        title: "내 변경을 버릴까요?",
+        body: "이 기기에서 작성한 내용이 사라지고 되돌릴 수 없습니다. 보존하려면 취소한 뒤 복사본을 만드세요.",
+        confirmLabel: "내 변경 버리기",
+        danger: true,
+      })
+    )
+      await store.resolve(id, false);
+  }
   const authenticated = !!store.user || store.demo;
   const reconnect =
     store.backend === "drive" &&
     !!store.user &&
     !store.demo &&
     !store.connected;
-  const bulkSelection = explorer.selected.size > 1 ||
+  const bulkSelection =
+    explorer.selected.size > 1 ||
     (explorer.mobileMulti && explorer.selected.size > 0);
-  const hasDetailSelection = !!current ||
-    (!bulkSelection && explorer.selected.size === 1 && explorer.selectedFolders.length === 1);
+  const hasDetailSelection =
+    !!current ||
+    (!bulkSelection &&
+      explorer.selected.size === 1 &&
+      explorer.selectedFolders.length === 1);
   const showDetail = hasDetailSelection && layout.right;
+  const waiting =
+    store.pendingCount + (store.demo ? 0 : folderStore.pendingCount);
+  const saveState = store.demo
+    ? {
+        tone: "local",
+        icon: Monitor,
+        label: "체험 모드",
+        title: "이 브라우저에만 저장됩니다.",
+      }
+    : offline
+      ? {
+          tone: "warn",
+          icon: CloudOff,
+          label: "오프라인",
+          title: "변경 내용은 이 기기에 보관됩니다.",
+        }
+      : reconnect
+        ? {
+            tone: "warn",
+            icon: CloudOff,
+            label: "연결 필요",
+            title: "변경 내용은 이 기기에 보관됩니다.",
+          }
+        : store.error ||
+            folderStore.error ||
+            store.conflicts.length ||
+            folderStore.conflicts.length
+          ? {
+              tone: "warn",
+              icon: CloudOff,
+              label: "확인 필요",
+              title: "저장되지 않은 변경이 있습니다.",
+            }
+          : waiting
+            ? {
+                tone: "busy",
+                icon: LoaderCircle,
+                label: "저장 중",
+                title: "Google Drive에 저장하고 있습니다.",
+              }
+            : {
+                tone: "ok",
+                icon: Cloud,
+                label: "저장됨",
+                title: "모든 변경이 Google Drive에 있습니다.",
+              };
+  const listTitle = explorer.folderId
+    ? (folderStore.folders.find((f) => f.id === explorer.folderId)?.name ??
+      "폴더")
+    : explorer.folderId === null
+      ? "내 아이디어"
+      : tag
+        ? `# ${tag}`
+        : filter === "all"
+          ? "아이디어"
+          : nav.find((i) => i.id === filter)?.label;
+  const shownTags = allTags ? tags : tags.filter((t, i) => i < 10 || t === tag);
   return (
     <div
       className={`app-shell${showDetail ? " detail-open" : ""}`}
@@ -385,7 +512,8 @@ export default function Dock() {
         {
           "--left-width": `${layout.leftWidth}px`,
           "--right-width": `${layout.rightWidth}px`,
-           "--user-letter-spacing": letterSpacing === "normal" ? "normal" : `${letterSpacing}px`,
+          "--user-letter-spacing":
+            letterSpacing === "normal" ? "normal" : `${letterSpacing}px`,
         } as React.CSSProperties
       }
     >
@@ -398,6 +526,18 @@ export default function Dock() {
         aria-label="탐색"
       >
         <div className="brand">
+          <svg className="brand-mark" viewBox="0 0 512 512" aria-hidden="true">
+            <rect width="512" height="512" rx="128" />
+            <path d="M256 104Q268 190 352 202Q268 214 256 300Q244 214 160 202Q244 190 256 104Z" />
+            <rect
+              className="dock-bar"
+              x="140"
+              y="340"
+              width="232"
+              height="40"
+              rx="20"
+            />
+          </svg>
           <span>IdeaDock</span>
           <button
             className="icon-button sidebar-collapse"
@@ -471,27 +611,32 @@ export default function Dock() {
               태그 <Hash size={13} />
             </div>
             <div className="sidebar-tags">
-              {tags.length ? (
-                tags.map((t, index) => (
-                  <button
-                    key={t}
-                    className={`nav-item ${tag === t ? "selected" : ""}`}
-                    onClick={() => {
-                      setTag(t === tag ? "" : t);
-                      setFilter("all");
-                      explorer.navigate(undefined);
-                      setMobileNav(false);
-                    }}
-                  >
-                    <span className={`tag-dot color-${index % 5}`} />
-                    <span>{t}</span>
-                    <small>
-                      {active.filter((i) => i.tags.includes(t)).length}
-                    </small>
-                  </button>
-                ))
-              ) : (
-                <p className="muted sidebar-hint">태그 없음</p>
+              {shownTags.map((t) => (
+                <button
+                  key={t}
+                  className={`nav-item ${tag === t ? "selected" : ""}`}
+                  onClick={() => {
+                    setTag(t === tag ? "" : t);
+                    setFilter("all");
+                    explorer.navigate(undefined);
+                    setMobileNav(false);
+                  }}
+                >
+                  <span className={`tag-dot ${tagColor(t)}`} />
+                  <span>{t}</span>
+                  <small>
+                    {active.filter((i) => i.tags.includes(t)).length}
+                  </small>
+                </button>
+              ))}
+              {tags.length > 10 && (
+                <button
+                  className="nav-item more-tags"
+                  aria-expanded={allTags}
+                  onClick={() => setAllTags(!allTags)}
+                >
+                  {allTags ? "태그 접기" : `태그 ${tags.length}개 모두 보기`}
+                </button>
               )}
             </div>
           </>
@@ -544,46 +689,104 @@ export default function Dock() {
       )}
       <main className="main-panel" id="idea-list">
         <header className="topbar">
-          <div className="breadcrumb">
-            <button
-              className="icon-button menu-toggle"
-              aria-label="탐색 패널 열기"
-              onClick={() => {
-                setLayout((prev) => ({ ...prev, left: true }));
-                setMobileNav(true);
-              }}
-            >
-              <Menu size={18} />
-            </button>
-            <span className="topbar-path">{explorer.folderId ? folderStore.folders.find((folder) => folder.id === explorer.folderId)?.name ?? "폴더" : tag ? `#${tag}` : filter === "all" ? "전체 아이디어" : nav.find((item) => item.id === filter)?.label}</span>
-          </div>
-          <div className="topbar-actions">
-            {hasDetailSelection && <button
-              className="icon-button"
-              aria-label="오른쪽 패널 열기 또는 접기"
-              onClick={() =>
-                setLayout((prev) => ({ ...prev, right: !prev.right }))
-              }
-            >
-              {showDetail ? (
-                <PanelRightClose size={17} />
-              ) : (
-                <PanelRightOpen size={17} />
+          <button
+            className="icon-button menu-toggle"
+            aria-label="탐색 패널 열기"
+            onClick={() => {
+              setLayout((prev) => ({ ...prev, left: true }));
+              setMobileNav(true);
+            }}
+          >
+            <Menu size={18} />
+          </button>
+          {authenticated ? (
+            <div className="search-box" role="search">
+              <Search size={16} aria-hidden="true" />
+              <input
+                ref={searchRef}
+                type="search"
+                aria-label="아이디어 검색"
+                placeholder={
+                  filter === "all" && !tag && explorer.folderId === undefined
+                    ? "제목, 본문, 태그 검색"
+                    : `${listTitle}에서 검색`
+                }
+                title="단축키 /"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    if (search) setSearch("");
+                    else e.currentTarget.blur();
+                  } else if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    document
+                      .querySelector<HTMLElement>(
+                        "[data-item-id] > .idea-summary",
+                      )
+                      ?.focus();
+                  }
+                }}
+              />
+              {search && (
+                <button
+                  className="icon-button"
+                  aria-label="검색어 지우기"
+                  onClick={() => {
+                    setSearch("");
+                    searchRef.current?.focus();
+                  }}
+                >
+                  <X size={15} />
+                </button>
               )}
-            </button>}
+            </div>
+          ) : (
+            <span />
+          )}
+          <div className="topbar-actions">
+            {authenticated && (
+              <span
+                className={`save-state ${saveState.tone}`}
+                title={saveState.title}
+              >
+                <saveState.icon
+                  size={14}
+                  aria-hidden="true"
+                  className={saveState.tone === "busy" ? "spin" : undefined}
+                />
+                <span>{saveState.label}</span>
+              </span>
+            )}
+            {hasDetailSelection && (
+              <button
+                className="icon-button"
+                aria-label="오른쪽 패널 열기 또는 접기"
+                onClick={() =>
+                  setLayout((prev) => ({ ...prev, right: !prev.right }))
+                }
+              >
+                {showDetail ? (
+                  <PanelRightClose size={17} />
+                ) : (
+                  <PanelRightOpen size={17} />
+                )}
+              </button>
+            )}
           </div>
         </header>
         <div className="main-content">
           {authenticated && (
             <div className="list-header">
               <div className="list-title-row">
-                <h1>
-                  {tag
-                    ? `# ${tag}`
-                    : filter === "all"
-                      ? "아이디어"
-                      : nav.find((i) => i.id === filter)?.label}
-                </h1>
+                <h1>{listTitle}</h1>
+                <span className="list-count">
+                  {query
+                    ? `검색 결과 ${explorer.order.length}개`
+                    : `${explorer.order.length}개`}
+                </span>
                 <label className="sort-field">
                   <ArrowDownUp size={14} />
                   <select
@@ -597,21 +800,60 @@ export default function Dock() {
                     <option value="title">제목순</option>
                   </select>
                 </label>
+                <div
+                  className="view-toggle"
+                  role="group"
+                  aria-label="보기 방식"
+                >
+                  <button
+                    aria-label="목록으로 보기"
+                    title="목록으로 보기"
+                    aria-pressed={view === "list"}
+                    onClick={() => setView("list")}
+                  >
+                    <List size={15} />
+                  </button>
+                  <button
+                    aria-label="카드로 보기"
+                    title="카드로 보기"
+                    aria-pressed={view === "grid"}
+                    onClick={() => setView("grid")}
+                  >
+                    <LayoutGrid size={15} />
+                  </button>
+                </div>
               </div>
               {filter !== "trash" && store.ready && folderStore.ready && (
-                <form className="quick-create" onSubmit={(e) => {
-                  e.preventDefault();
-                  const title = quickTitle.trim();
-                  if (!title) return;
-                  const created = store.create(title);
-                  if (!created) return;
-                  if (explorer.folderId) update({ ...created, folder_id: explorer.folderId });
-                  setFilter("all");
-                  setTag("");
-                  setQuickTitle("");
-                }}>
-                  <input aria-label="아이디어 빠른 추가" placeholder="떠오른 아이디어를 바로 적어보세요…" value={quickTitle} onChange={(e) => setQuickTitle(e.target.value)} maxLength={300} />
-                  <button className="primary" type="submit" disabled={!quickTitle.trim()}><Plus size={15} /> 추가</button>
+                <form
+                  className="quick-create"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const title = quickTitle.trim();
+                    if (!title) return;
+                    const created = store.create(title);
+                    if (!created) return;
+                    if (explorer.folderId)
+                      update({ ...created, folder_id: explorer.folderId });
+                    setFilter("all");
+                    setTag("");
+                    setSearch("");
+                    setQuickTitle("");
+                  }}
+                >
+                  <input
+                    aria-label="아이디어 빠른 추가"
+                    placeholder="떠오른 아이디어를 바로 적어보세요…"
+                    value={quickTitle}
+                    onChange={(e) => setQuickTitle(e.target.value)}
+                    maxLength={300}
+                  />
+                  <button
+                    className="primary"
+                    type="submit"
+                    disabled={!quickTitle.trim()}
+                  >
+                    <Plus size={15} /> 추가
+                  </button>
                 </form>
               )}
               <div className="list-path-row">
@@ -645,13 +887,30 @@ export default function Dock() {
           )}
           {!authenticated && store.ready && (
             <section className="welcome">
+              <svg
+                className="brand-mark"
+                viewBox="0 0 512 512"
+                aria-hidden="true"
+              >
+                <rect width="512" height="512" rx="128" />
+                <path d="M256 104Q268 190 352 202Q268 214 256 300Q244 214 160 202Q244 190 256 104Z" />
+                <rect
+                  className="dock-bar"
+                  x="140"
+                  y="340"
+                  width="232"
+                  height="40"
+                  rx="20"
+                />
+              </svg>
+              <h1>떠오른 생각을 놓치지 않고, 끝까지 완성하세요</h1>
               <p>Google Drive에 연결하여 아이디어를 동기화하세요.</p>
               <div className="welcome-actions">
                 <button className="primary" onClick={() => login()}>
                   Google로 시작하기
                 </button>
                 <button
-                  className="text-button"
+                  className="secondary"
                   title="체험 데이터는 이 브라우저에만 보관되며 Google Drive에 동기화되지 않습니다."
                   onClick={() => {
                     store.startDemo();
@@ -661,13 +920,34 @@ export default function Dock() {
                   체험 모드 열기
                 </button>
               </div>
+              <ul className="welcome-points">
+                <li>
+                  <Lightbulb size={18} aria-hidden="true" />
+                  <strong>한 줄로 기록</strong>
+                  <span>제목만 적고 Enter. 내용은 나중에 채워도 됩니다.</span>
+                </li>
+                <li>
+                  <FolderClosed size={18} aria-hidden="true" />
+                  <strong>폴더와 태그로 정리</strong>
+                  <span>이미지와 링크까지 한곳에 모아 검색합니다.</span>
+                </li>
+                <li>
+                  <Check size={18} aria-hidden="true" />
+                  <strong>개선하며 완성</strong>
+                  <span>
+                    할 일과 버전을 남기고, 구현하면 완료로 표시합니다.
+                  </span>
+                </li>
+              </ul>
             </section>
           )}
           <div className="sync-alerts">
             {store.demo && demoNotice && (
-              <div className="sync-notice" role="status">
-                체험 데이터는 이 브라우저에만 보관되며 Google Drive에 동기화되지
-                않습니다.
+              <div className="sync-notice demo-notice" role="status">
+                <span>
+                  체험 데이터는 이 브라우저에만 보관되며 Google Drive에
+                  동기화되지 않습니다.
+                </span>
                 <button
                   className="icon-button"
                   aria-label="체험 데이터 안내 닫기"
@@ -727,7 +1007,7 @@ export default function Dock() {
                 <button onClick={() => void store.resolve(id, true)}>
                   내 초안을 복사하고 서버 버전 불러오기
                 </button>
-                <button onClick={() => void store.resolve(id, false)}>
+                <button onClick={() => void discardDraft(id)}>
                   서버 버전 사용 · 내 변경 버리기
                 </button>
               </div>
@@ -767,7 +1047,16 @@ export default function Dock() {
                 <div className="empty">작업 공간을 불러오는 중…</div>
               ) : (
                 <>
-                  <ExplorerList e={explorer} update={update} />
+                  <ExplorerList
+                    e={explorer}
+                    update={update}
+                    view={view}
+                    onSearchAll={() => {
+                      setFilter("all");
+                      setTag("");
+                      explorer.navigate(undefined);
+                    }}
+                  />
                   {(explorer.selected.size > 1 ||
                     explorer.selectedFolders.length > 0 ||
                     (explorer.mobileMulti && explorer.selected.size > 0)) && (
@@ -796,8 +1085,18 @@ export default function Dock() {
               <ArrowLeft size={18} />
             </button>
             <span>
-              <FileText size={15} />
-              아이디어 노트
+              {current ? <FolderClosed size={14} /> : <FileText size={14} />}
+              <span className="detail-path">
+                {current
+                  ? [
+                      "내 아이디어",
+                      ...folderPath(
+                        folderStore.folders,
+                        current.folder_id ?? null,
+                      ).map((f) => f.name),
+                    ].join(" / ")
+                  : "선택 항목"}
+              </span>
             </span>
             <button
               className="icon-button"
@@ -878,9 +1177,51 @@ export default function Dock() {
                 { id: "normal", label: "기본" },
                 { id: "0.5", label: "넓게" },
               ].map((option) => (
-                <button key={option.id} className={letterSpacing === option.id ? "selected" : ""} onClick={() => setLetterSpacing(option.id)}>{option.label}</button>
+                <button
+                  key={option.id}
+                  className={letterSpacing === option.id ? "selected" : ""}
+                  onClick={() => setLetterSpacing(option.id)}
+                >
+                  {option.label}
+                </button>
               ))}
             </div>
+            <p>단축키</p>
+            <dl className="shortcuts">
+              <div>
+                <dt>
+                  <kbd>/</kbd>
+                </dt>
+                <dd>검색</dd>
+              </div>
+              <div>
+                <dt>
+                  <kbd>↑</kbd> <kbd>↓</kbd>
+                </dt>
+                <dd>
+                  목록 이동, <kbd>Enter</kbd>로 열기
+                </dd>
+              </div>
+              <div>
+                <dt>
+                  <kbd>Ctrl</kbd> <kbd>A</kbd>
+                </dt>
+                <dd>목록 전체 선택</dd>
+              </div>
+              <div>
+                <dt>
+                  <kbd>Delete</kbd>
+                </dt>
+                <dd>선택 항목을 휴지통으로</dd>
+              </div>
+              <div>
+                <dt>
+                  <kbd>Esc</kbd>
+                </dt>
+                <dd>선택 해제, 창 닫기</dd>
+              </div>
+            </dl>
+            <p>계정</p>
             <p className="settings-account">
               {store.user?.email ||
                 (store.demo
@@ -961,6 +1302,7 @@ export default function Dock() {
           <img src={zoom} alt="첨부 이미지 확대" />
         </div>
       )}
+      <Dialogs />
     </div>
   );
 }
@@ -1009,7 +1351,9 @@ function Detail({
   }, [focusTitle]);
   const latest = useRef(idea);
   latest.current = idea;
-  const [mode, setMode] = useState<"body" | "improvements" | "versions" | "links">("body");
+  const [mode, setMode] = useState<
+    "body" | "improvements" | "versions" | "links"
+  >("body");
   const [quickLink, setQuickLink] = useState("");
   const quickLinkRef = useRef<HTMLInputElement>(null);
   const [tagText, setTagText] = useState(""),
@@ -1131,6 +1475,24 @@ function Detail({
     }
     setTagText("");
   }
+  async function renameTag(old: string) {
+    const name = await askText({
+      title: "태그 이름 변경",
+      label: "태그 이름",
+      value: old,
+      confirmLabel: "변경",
+    });
+    if (!name || name === old) return;
+    if (name.length > 50) {
+      onError("태그는 50자 이하로 입력해 주세요.");
+      return;
+    }
+    patch({
+      tags: Array.from(
+        new Set(latest.current.tags.map((t) => (t === old ? name : t))),
+      ),
+    });
+  }
   function saveQuickLink() {
     const url = normalizeIdeaUrl(quickLink);
     if (!url) {
@@ -1143,8 +1505,18 @@ function Detail({
     }
     const type = inferLinkType(url);
     const host = new URL(url).hostname;
-    const label = type === "github" ? "GitHub" : host.endsWith(".github.io") ? "GitHub Pages" : host.replace(/^www\./, "");
-    patch({ links: [...latest.current.links, { id: crypto.randomUUID(), url, label, type }] });
+    const label =
+      type === "github"
+        ? "GitHub"
+        : host.endsWith(".github.io")
+          ? "GitHub Pages"
+          : host.replace(/^www\./, "");
+    patch({
+      links: [
+        ...latest.current.links,
+        { id: crypto.randomUUID(), url, label, type },
+      ],
+    });
     setQuickLink("");
     quickLinkRef.current?.focus();
   }
@@ -1154,11 +1526,18 @@ function Detail({
       onError("올바른 HTTP 또는 HTTPS 주소를 입력해 주세요.");
       return;
     }
-    const value = { ...link, url, id: link.id || crypto.randomUUID(),
-      label: link.label.trim() || (link.type === "github" ? "GitHub" : "웹사이트") };
-    patch({ links: latest.current.links.some((l) => l.id === value.id)
-      ? latest.current.links.map((l) => l.id === value.id ? value : l)
-      : [...latest.current.links, value] });
+    const value = {
+      ...link,
+      url,
+      id: link.id || crypto.randomUUID(),
+      label:
+        link.label.trim() || (link.type === "github" ? "GitHub" : "웹사이트"),
+    };
+    patch({
+      links: latest.current.links.some((l) => l.id === value.id)
+        ? latest.current.links.map((l) => (l.id === value.id ? value : l))
+        : [...latest.current.links, value],
+    });
     setLinkOpen(false);
   }
   return (
@@ -1204,11 +1583,28 @@ function Detail({
       <nav className="detail-tabs" aria-label="아이디어 작업 전환">
         {[
           { id: "body", label: "본문" },
-          { id: "improvements", label: "개선" },
-          { id: "versions", label: "버전" },
-          { id: "links", label: "링크" },
+          {
+            id: "improvements",
+            label: "개선",
+            count: (idea.improvements ?? []).filter((n) => !n.is_done).length,
+          },
+          {
+            id: "versions",
+            label: "버전",
+            count: idea.checkpoints?.length ?? 0,
+          },
+          { id: "links", label: "링크", count: idea.links.length },
         ].map((item) => (
-          <button key={item.id} type="button" aria-current={mode === item.id ? "page" : undefined} className={mode === item.id ? "active" : ""} onClick={() => setMode(item.id as typeof mode)}>{item.label}</button>
+          <button
+            key={item.id}
+            type="button"
+            aria-current={mode === item.id ? "page" : undefined}
+            className={mode === item.id ? "active" : ""}
+            onClick={() => setMode(item.id as typeof mode)}
+          >
+            {item.label}
+            {!!item.count && <small>{item.count}</small>}
+          </button>
         ))}
       </nav>
       <textarea
@@ -1223,39 +1619,34 @@ function Detail({
             patch({ title: "제목 없는 아이디어" });
         }}
       />
-      <section className="memo-section" aria-label="아이디어 본문" hidden={mode !== "body"}>
+      <section
+        className="memo-section"
+        aria-label="아이디어 본문"
+        hidden={mode !== "body"}
+      >
         <Editor
           content={idea.content}
           onChange={(content, plain_text) => patch({ content, plain_text })}
           onFiles={files}
           onZoom={onZoom}
+          onError={onError}
         />
       </section>
-      {(mode === "improvements" || mode === "versions") && <IdeaWorkflow idea={idea} mode={mode} onChange={patch} />}
+      {(mode === "improvements" || mode === "versions") && (
+        <IdeaWorkflow idea={idea} mode={mode} onChange={patch} />
+      )}
       <section className="detail-section" hidden={mode !== "body"}>
         <div className="section-label">
           <Hash size={14} />
           태그
         </div>
         <div className="editable-tags">
-          {idea.tags.map((t, index) => (
-            <span className={`tag-chip color-${index % 5}`} key={t}>
+          {idea.tags.map((t) => (
+            <span className={`tag-chip ${tagColor(t)}`} key={t}>
               <button
                 title="태그 이름 변경"
                 aria-label={`${t} 태그 이름 변경`}
-                onClick={() => {
-                  const name = window.prompt("새 태그 이름", t)?.trim();
-                  if (!name || name === t) return;
-                  if (name.length > 50) {
-                    onError("태그는 50자 이하로 입력해 주세요.");
-                    return;
-                  }
-                  patch({
-                    tags: Array.from(
-                      new Set(idea.tags.map((tag) => (tag === t ? name : tag))),
-                    ),
-                  });
-                }}
+                onClick={() => void renameTag(t)}
               >
                 {t}
               </button>
@@ -1307,19 +1698,52 @@ function Detail({
           )}
         </div>
       </section>
-      <section className="detail-section" hidden={mode !== "body" && mode !== "links"}>
+      <section
+        className="detail-section"
+        hidden={mode !== "body" && mode !== "links"}
+      >
         <div className="section-label">
           <ExternalLink size={14} />
-          <button className="link-heading-button" onClick={() => quickLinkRef.current?.focus()}>관련 링크</button>
-          <button aria-label="관련 링크 추가" onClick={() => {
-            setLink({ id: "", label: "", url: "", type: "website" });
-            setLinkOpen(true);
-          }}><Plus size={15}/></button>
+          <button
+            className="link-heading-button"
+            onClick={() => quickLinkRef.current?.focus()}
+          >
+            관련 링크
+          </button>
+          <button
+            aria-label="관련 링크 추가"
+            onClick={() => {
+              setLink({ id: "", label: "", url: "", type: "website" });
+              setLinkOpen(true);
+            }}
+          >
+            <Plus size={15} />
+          </button>
         </div>
         {(mode === "body" || mode === "links") && (
-          <form className="workflow-input" onSubmit={(e) => { e.preventDefault(); saveQuickLink(); }}>
-            <input autoFocus={mode === "links"} ref={quickLinkRef} aria-label="관련 링크 빠른 추가" placeholder="주소를 붙여넣으세요…" value={quickLink} onChange={(e) => setQuickLink(e.target.value)} />
-            <button className="primary" type="submit" disabled={!quickLink.trim()} aria-label="링크 빠른 저장"><Plus size={16}/></button>
+          <form
+            className="workflow-input"
+            onSubmit={(e) => {
+              e.preventDefault();
+              saveQuickLink();
+            }}
+          >
+            <input
+              autoFocus={mode === "links"}
+              ref={quickLinkRef}
+              aria-label="관련 링크 빠른 추가"
+              placeholder="주소를 붙여넣으세요…"
+              value={quickLink}
+              onChange={(e) => setQuickLink(e.target.value)}
+            />
+            <button
+              className="primary"
+              type="submit"
+              disabled={!quickLink.trim()}
+              aria-label="링크 빠른 저장"
+            >
+              <Plus size={16} />
+            </button>
           </form>
         )}
         {idea.links.map((l) => (
@@ -1411,6 +1835,9 @@ function Detail({
       <div className="detail-dates" aria-label="생성·수정 날짜">
         <span>만든 날 {date(idea.created_at)}</span>
         <span>수정 {date(idea.updated_at)}</span>
+        {idea.plain_text.trim() && (
+          <span>{idea.plain_text.trim().length.toLocaleString("ko-KR")}자</span>
+        )}
       </div>
       <section className="detail-section" hidden={mode !== "body"}>
         <div className="section-label">

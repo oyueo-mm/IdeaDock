@@ -1,5 +1,6 @@
 "use client";
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -10,6 +11,7 @@ import {
   type PointerEvent,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   ChevronRight,
@@ -20,6 +22,11 @@ import {
   RotateCcw,
   ExternalLink,
   Github,
+  Image as ImageIcon,
+  Lightbulb,
+  ListChecks,
+  SearchX,
+  Trash2,
 } from "lucide-react";
 import {
   type Idea,
@@ -36,6 +43,14 @@ import {
   validateMove,
 } from "@/lib/folders";
 import type { useFolders } from "@/lib/use-folders";
+import {
+  matchesText,
+  searchTerms,
+  snippet,
+  splitMatches,
+  tagColor,
+} from "@/lib/search";
+import { askConfirm, askText, toast } from "./dialogs";
 import IdeaThumbnail from "./idea-thumbnail";
 
 type FolderStore = ReturnType<typeof useFolders>;
@@ -57,6 +72,7 @@ export function useExplorer({
   filter,
   tag,
   sort,
+  query = "",
   onOpen,
   onClear,
   onError,
@@ -70,6 +86,7 @@ export function useExplorer({
   filter: Filter;
   tag: string;
   sort: string;
+  query?: string;
   onOpen: (i: Idea) => void;
   onClear: () => void;
   onError: (s: string) => void;
@@ -106,7 +123,9 @@ export function useExplorer({
     hover = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     dragRef = useRef<string[]>([]),
     hoverId = useRef<string | null | undefined>(undefined),
-    folderSelectionTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    folderSelectionTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+      undefined,
+    );
   useEffect(() => {
     setSelected(new Set());
     setMobileMulti(false);
@@ -128,6 +147,11 @@ export function useExplorer({
     setMobileMulti(false);
     setContext(null);
   }, [filter, tag, folderId]);
+  // Bulk actions must never reach items that a search has hidden.
+  useEffect(() => {
+    setSelected((prev) => (prev.size > 1 ? new Set() : prev));
+    setContext(null);
+  }, [query]);
   useEffect(
     () => () => {
       clearTimeout(longPress.current);
@@ -142,7 +166,7 @@ export function useExplorer({
   // row to the top of "최근 수정순" under the user's cursor. The order the user
   // was looking at is therefore kept ("held") until the view itself changes:
   // another sort, filter, tag or folder, or an explicit refresh.
-  const view = `${owner ?? ""}|${filter}|${tag}|${folderId === undefined ? "~" : (folderId ?? "")}|${sort}`;
+  const view = `${owner ?? ""}|${filter}|${tag}|${folderId === undefined ? "~" : (folderId ?? "")}|${sort}|${query}`;
   const hold = useRef<{ view: string; ids: string[]; pinned: string } | null>(
     null,
   );
@@ -161,7 +185,7 @@ export function useExplorer({
         ),
         as,
         tag,
-        "",
+        query,
         sort,
       )
         .filter(
@@ -172,7 +196,7 @@ export function useExplorer({
         .map((i) => byId.get(i.id)!);
     const list = candidates(filter);
     // A missing remote folder never makes an idea disappear from the root recovery view.
-    if (folderId === null) {
+    if (folderId === null && !query) {
       const shown = new Set(list.map((i) => i.id)),
         known = new Set(folders.map((f) => f.id));
       for (const i of ideas)
@@ -215,7 +239,7 @@ export function useExplorer({
       lingering: new Set(extra.map((i) => i.id)),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ideas, folders, filter, tag, sort, folderId, view, holdTick]);
+  }, [ideas, folders, filter, tag, sort, query, folderId, view, holdTick]);
   function holdOrder() {
     const pinned = visibleIdeas
       .filter((i) => i.is_pinned)
@@ -238,8 +262,9 @@ export function useExplorer({
               !folderTrashed(folders, f.id) &&
               f.parent_id === folderId,
         )
+        .filter((f) => matchesText(f.name, searchTerms(query)))
         .sort((a, b) => a.name.localeCompare(b.name, "ko")),
-    [folders, filter, folderId],
+    [folders, filter, folderId, query],
   );
   const order = useMemo(
     () => [
@@ -322,12 +347,17 @@ export function useExplorer({
     }
     announce(next, mobileMulti);
   }
-  function attempt(task: () => void) {
-    try {
-      task();
-    } catch (e) {
-      onError(e instanceof Error ? e.message : String(e));
-    }
+  // Dialog answers arrive later: read the data as it is by then.
+  const live = useRef({ ideas, folders });
+  live.current = { ideas, folders };
+  function attempt(task: () => void | Promise<void>) {
+    void (async () => {
+      try {
+        await task();
+      } catch (e) {
+        onError(e instanceof Error ? e.message : String(e));
+      }
+    })();
   }
   const canCreate =
     !!owner &&
@@ -335,11 +365,16 @@ export function useExplorer({
     filter !== "trash" &&
     !(folderId && folderTrashed(folders, folderId));
   function createFolder(parent = folderId ?? null) {
-    attempt(() => {
+    attempt(async () => {
       if (!owner) throw new Error("먼저 로그인하세요.");
       if (parent && folderTrashed(folders, parent))
         throw new Error("휴지통 폴더에는 하위 폴더를 만들 수 없습니다.");
-      const name = window.prompt("새 폴더 이름", "새 폴더")?.trim();
+      const name = await askText({
+        title: "새 폴더",
+        label: "폴더 이름",
+        value: "새 폴더",
+        confirmLabel: "만들기",
+      });
       if (!name) return;
       const f = makeFolder(name, owner, parent);
       folderStore.updateMany([f]);
@@ -351,7 +386,7 @@ export function useExplorer({
     });
   }
   function rename() {
-    attempt(() => {
+    attempt(async () => {
       if (selectedIdeas.length === 1 && selected.size === 1) {
         onOpen(selectedIdeas[0]);
         setTimeout(() => {
@@ -364,8 +399,14 @@ export function useExplorer({
       }
       if (selectedFolders.length !== 1 || selected.size !== 1) return;
       const f = selectedFolders[0],
-        name = window.prompt("폴더 이름 변경", f.name)?.trim();
-      if (name) folderStore.updateMany([{ ...f, name }]);
+        name = await askText({
+          title: "폴더 이름 변경",
+          label: "폴더 이름",
+          value: f.name,
+          confirmLabel: "변경",
+        });
+      const latest = live.current.folders.find((x) => x.id === f.id);
+      if (name && latest) folderStore.updateMany([{ ...latest, name }]);
     });
   }
   function move(ids: string[], destination: string | null) {
@@ -411,7 +452,7 @@ export function useExplorer({
     const selected = keys,
       selectedFolders = folders.filter((f) => keys.has(fid(f.id))),
       selectedIdeas = ideas.filter((i) => keys.has(iid(i.id)));
-    attempt(() => {
+    attempt(async () => {
       if (action === "trash") {
         const roots = selectedFolders.filter(
           (f) =>
@@ -430,6 +471,22 @@ export function useExplorer({
           )
             update({ ...i, deleted_at: now });
         clear();
+        toast(`${selected.size}개를 휴지통으로 옮겼습니다.`, {
+          label: "되돌리기",
+          run: () =>
+            attempt(() => {
+              // Only what this action trashed, recognised by its timestamp.
+              const back = live.current.folders.filter(
+                (f) => f.deleted_at === now,
+              );
+              if (back.length)
+                folderStore.updateMany(
+                  back.map((f) => ({ ...f, deleted_at: null })),
+                );
+              for (const i of live.current.ideas)
+                if (i.deleted_at === now) update({ ...i, deleted_at: null });
+            }),
+        });
         return;
       }
       if (action === "restore") {
@@ -446,9 +503,11 @@ export function useExplorer({
           );
         if (
           inherited &&
-          !window.confirm(
-            "상위 휴지통 폴더와 그 안의 다른 항목도 함께 복원됩니다. 계속할까요?",
-          )
+          !(await askConfirm({
+            title: "상위 폴더도 함께 복원할까요?",
+            body: "상위 휴지통 폴더와 그 안의 다른 항목도 함께 복원됩니다.",
+            confirmLabel: "모두 복원",
+          }))
         )
           return;
         const restore = new Set(
@@ -486,7 +545,22 @@ export function useExplorer({
       el.closest("a,input,textarea,select,[contenteditable=true]")
     )
       return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      // Moves focus between rows; Enter then opens the focused one.
+      const area = el.closest(".explorer-list");
+      if (!area) return;
+      const rows = [
+        ...area.querySelectorAll<HTMLElement>("[data-item-id] > .idea-summary"),
+      ];
+      const row = el.closest("[data-item-id]");
+      const at = rows.findIndex((r) => r.parentElement === row);
+      const next =
+        at < 0 ? rows[0] : rows[at + (e.key === "ArrowDown" ? 1 : -1)];
+      if (next) {
+        e.preventDefault();
+        next.focus();
+      }
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
       e.preventDefault();
       announce(new Set(order), true);
     } else if (e.key === "Delete" && selected.size) {
@@ -630,9 +704,10 @@ export function useExplorer({
     clearTimeout(longPress.current);
     touchStart.current = null;
   }
+  const canDrag = filter !== "trash" && !touchMode;
   function rowProps(id: string) {
     return {
-      draggable: filter !== "trash" && !touchMode,
+      draggable: canDrag,
       onDragStart: (e: DragEvent) => dragStart(e, id),
       onDragEnd: dragEnd,
       onContextMenu: (e: MouseEvent) => {
@@ -691,6 +766,10 @@ export function useExplorer({
     bulk,
     keys,
     rowProps,
+    canDrag,
+    query,
+    filter,
+    tag,
     dragOver,
     drop,
     updateRef,
@@ -1062,13 +1141,243 @@ function ExplorerContextMenu({ e }: { e: Explorer }) {
   );
 }
 
+function Highlight({ text, query }: { text: string; query: string }) {
+  const terms = searchTerms(query);
+  if (!terms.length) return <>{text}</>;
+  return (
+    <>
+      {splitMatches(text, terms).map((part, index) =>
+        index % 2 ? <mark key={index}>{part}</mark> : part,
+      )}
+    </>
+  );
+}
+type RowApi = RefObject<{ e: Explorer; update: (i: Idea) => void }>;
+/** Memoized: typing in one idea must not re-render every other row. Handlers
+ *  read the current explorer through `api`, so they are never stale. */
+const IdeaRow = memo(function IdeaRow({
+  idea,
+  selected,
+  lingering,
+  trashed,
+  draggable,
+  query,
+  api,
+}: {
+  idea: Idea;
+  selected: boolean;
+  lingering: boolean;
+  trashed: boolean;
+  draggable: boolean;
+  query: string;
+  api: RowApi;
+}) {
+  const id = iid(idea.id);
+  const props = () => api.current.e.rowProps(id);
+  const notes = idea.improvements ?? [];
+  const open = notes.filter((n) => !n.is_done).length;
+  return (
+    <article
+      data-item-id={id}
+      className={`idea-row ${selected ? "is-selected" : ""} ${lingering ? "is-lingering" : ""}`}
+      draggable={draggable}
+      onDragStart={(ev) => props().onDragStart(ev)}
+      onDragEnd={() => props().onDragEnd()}
+      onContextMenu={(ev) => props().onContextMenu(ev)}
+      onPointerDown={(ev) => props().onPointerDown(ev)}
+      onPointerMove={(ev) => props().onPointerMove(ev)}
+      onPointerUp={() => props().onPointerUp()}
+      onPointerCancel={() => props().onPointerCancel()}
+    >
+      <input
+        className="completion-check"
+        type="checkbox"
+        aria-label={`${idea.title} 완료`}
+        checked={idea.is_completed}
+        onChange={(ev) => {
+          api.current.e.holdOrder();
+          api.current.update({ ...idea, is_completed: ev.target.checked });
+        }}
+      />
+      <button
+        className="idea-summary"
+        aria-pressed={selected}
+        onClick={(ev) => api.current.e.select(id, ev)}
+      >
+        <span className="idea-title">
+          {idea.is_pinned && <Pin size={13} />}{" "}
+          <span>
+            <Highlight text={idea.title} query={query} />
+          </span>
+          {lingering && (
+            <small className="completed-label">
+              {idea.is_completed ? "완료로 이동됨" : "미완료로 이동됨"}
+            </small>
+          )}
+        </span>
+        {idea.plain_text.trim() && (
+          <span className="idea-preview">
+            <Highlight
+              text={snippet(idea.plain_text, searchTerms(query))}
+              query={query}
+            />
+          </span>
+        )}
+        {(idea.tags.length > 0 ||
+          idea.images.length > 0 ||
+          notes.length > 0) && (
+          <span className="idea-meta">
+            {idea.tags.slice(0, 2).map((t) => (
+              <span key={t} className={`tag-chip ${tagColor(t)}`}>
+                {t}
+              </span>
+            ))}
+            {idea.tags.length > 2 && (
+              <span
+                className="tag-overflow"
+                title={idea.tags.slice(2).join(", ")}
+              >
+                +{idea.tags.length - 2}
+              </span>
+            )}
+            {idea.images.length > 0 && (
+              <span
+                className="meta-item"
+                title={`이미지 ${idea.images.length}장`}
+              >
+                <ImageIcon size={13} aria-label="이미지" />
+                {idea.images.length}
+              </span>
+            )}
+            {notes.length > 0 && (
+              <span
+                className="meta-item"
+                title={
+                  open ? `남은 개선 사항 ${open}개` : "개선 사항 모두 완료"
+                }
+              >
+                <ListChecks size={13} aria-label="개선 사항" />
+                {notes.length - open}/{notes.length}
+              </span>
+            )}
+          </span>
+        )}
+      </button>
+      <div className="row-actions">
+        <RowLinks idea={idea} />
+        {trashed ? (
+          <button
+            className="icon-button"
+            aria-label={`${idea.title} 복원`}
+            onClick={() => api.current.e.bulk("restore", new Set([id]))}
+          >
+            <RotateCcw size={16} />
+          </button>
+        ) : (
+          <button
+            className={`icon-button pin-action ${idea.is_pinned ? "pinned" : ""}`}
+            aria-label={`${idea.title} 고정 ${idea.is_pinned ? "해제" : ""}`}
+            onClick={() =>
+              api.current.update({ ...idea, is_pinned: !idea.is_pinned })
+            }
+          >
+            <Pin size={15} />
+          </button>
+        )}
+      </div>
+      {idea.images[0] && (
+        <IdeaThumbnail
+          image={idea.images[0]}
+          title={idea.title}
+          onOpen={() =>
+            api.current.e.select(id, {
+              ctrlKey: false,
+              metaKey: false,
+              shiftKey: false,
+            })
+          }
+        />
+      )}
+    </article>
+  );
+});
+function EmptyList({
+  e,
+  onSearchAll,
+}: {
+  e: Explorer;
+  onSearchAll: () => void;
+}) {
+  const everywhere = e.filter === "all" && !e.tag && e.folderId === undefined;
+  if (e.query)
+    return (
+      <div className="empty">
+        <span className="empty-icon">
+          <SearchX size={24} />
+        </span>
+        <h2>“{e.query}” 검색 결과가 없습니다</h2>
+        <p>
+          {everywhere
+            ? "다른 단어로 찾아보세요. 휴지통은 따로 검색합니다."
+            : "다른 단어로 찾거나 전체 아이디어에서 검색해 보세요."}
+        </p>
+        {!everywhere && (
+          <button className="secondary" onClick={onSearchAll}>
+            전체 아이디어에서 검색
+          </button>
+        )}
+      </div>
+    );
+  const [Icon, title, hint] =
+    e.filter === "trash"
+      ? ([Trash2, "휴지통이 비어 있습니다", ""] as const)
+      : e.filter === "completed"
+        ? ([
+            ListChecks,
+            "완료한 아이디어가 없습니다",
+            "아이디어 왼쪽의 확인란을 누르면 이곳에 모입니다.",
+          ] as const)
+        : e.filter === "pinned"
+          ? ([
+              Pin,
+              "고정한 아이디어가 없습니다",
+              "자주 보는 아이디어를 고정하면 목록 맨 위에 표시됩니다.",
+            ] as const)
+          : e.folderId !== undefined
+            ? ([
+                FolderOpen,
+                "폴더가 비어 있습니다",
+                "아이디어를 끌어다 놓거나 여기에서 새로 만드세요.",
+              ] as const)
+            : ([
+                Lightbulb,
+                "아이디어가 없습니다",
+                "떠오른 생각을 위 입력창에 한 줄로 적어 보세요.",
+              ] as const);
+  return (
+    <div className="empty">
+      <span className="empty-icon">
+        <Icon size={24} />
+      </span>
+      <h2>{title}</h2>
+      {hint && <p>{hint}</p>}
+    </div>
+  );
+}
+
 export function ExplorerList({
   e,
   update,
+  view = "list",
+  onSearchAll,
 }: {
   e: Explorer;
   update: (i: Idea) => void;
+  view?: "list" | "grid";
+  onSearchAll: () => void;
 }) {
+  const api = useRef({ e, update });
+  api.current = { e, update };
   const list = useRef<HTMLDivElement>(null),
     gesture = useRef<Gesture | null>(null);
   const [rect, setRect] = useState<{
@@ -1212,7 +1521,7 @@ export function ExplorerList({
       }}
       onPointerCancel={finish}
     >
-      <div className="explorer-items">
+      <div className={`explorer-items ${view === "grid" ? "is-grid" : ""}`}>
         {e.visibleFolders.map((f) => (
           <article
             data-item-id={fid(f.id)}
@@ -1222,14 +1531,18 @@ export function ExplorerList({
             onDragOver={(ev) => e.dragOver(ev, f.id)}
             onDrop={(ev) => e.drop(ev, f.id)}
           >
-            <FolderIcon size={22} />
+            <span className="folder-badge">
+              <FolderIcon size={18} />
+            </span>
             <button
               className="idea-summary"
               aria-pressed={e.selected.has(fid(f.id))}
               onClick={(ev) => e.select(fid(f.id), ev)}
               onDoubleClick={() => e.navigate(f.id)}
             >
-              <span className="idea-title">{f.name}</span>
+              <span className="idea-title">
+                <Highlight text={f.name} query={e.query} />
+              </span>
             </button>
             {folderTrashed(e.folders, f.id) && (
               <button
@@ -1245,100 +1558,20 @@ export function ExplorerList({
           </article>
         ))}
         {e.visibleIdeas.map((idea) => (
-          <article
-            data-item-id={iid(idea.id)}
+          <IdeaRow
             key={idea.id}
-            className={`idea-row ${e.selected.has(iid(idea.id)) ? "is-selected" : ""} ${e.lingering.has(idea.id) ? "is-lingering" : ""}`}
-            {...e.rowProps(iid(idea.id))}
-          >
-            <input
-              className="completion-check"
-              type="checkbox"
-              aria-label={`${idea.title} 완료`}
-              checked={idea.is_completed}
-              onChange={(ev) => {
-                e.holdOrder();
-                update({ ...idea, is_completed: ev.target.checked });
-              }}
-            />
-            <button
-              className="idea-summary"
-              aria-pressed={e.selected.has(iid(idea.id))}
-              onClick={(ev) => e.select(iid(idea.id), ev)}
-            >
-              <span className="idea-title">
-                {idea.is_pinned && <Pin size={12} />} {idea.title}
-                {e.lingering.has(idea.id) && (
-                  <small className="completed-label">
-                    {idea.is_completed ? "완료로 이동됨" : "미완료로 이동됨"}
-                  </small>
-                )}
-              </span>
-              {idea.plain_text.trim() && (
-                <span className="idea-preview">{idea.plain_text}</span>
-              )}
-              {(idea.tags.length > 0 || idea.images.length > 0) && (
-                <span className="idea-meta">
-                  {idea.tags.slice(0, 2).map((t, index) => (
-                    <span key={t} className={`tag-chip color-${index % 5}`}>
-                      {t}
-                    </span>
-                  ))}
-                  {idea.tags.length > 2 && (
-                    <span className="tag-overflow" title={idea.tags.slice(2).join(", ")}>+{idea.tags.length - 2}</span>
-                  )}
-                  {idea.images.length > 0 && (
-                    <span>이미지 {idea.images.length}</span>
-                  )}
-                </span>
-              )}
-            </button>
-            <div className="row-actions">
-              <RowLinks idea={idea} />
-              {idea.deleted_at || folderTrashed(e.folders, idea.folder_id) ? (
-                <button
-                  className="icon-button"
-                  aria-label={`${idea.title} 복원`}
-                  onClick={() => e.bulk("restore", new Set([iid(idea.id)]))}
-                >
-                  <RotateCcw size={16} />
-                </button>
-              ) : (
-                <button
-                  className={`icon-button pin-action ${idea.is_pinned ? "pinned" : ""}`}
-                  aria-label={`${idea.title} 고정 ${idea.is_pinned ? "해제" : ""}`}
-                  onClick={() =>
-                    update({ ...idea, is_pinned: !idea.is_pinned })
-                  }
-                >
-                  <Pin size={15} />
-                </button>
-              )}
-            </div>
-            {idea.images[0] && (
-              <IdeaThumbnail
-                image={idea.images[0]}
-                title={idea.title}
-                onOpen={() =>
-                  e.select(iid(idea.id), {
-                    ctrlKey: false,
-                    metaKey: false,
-                    shiftKey: false,
-                  })
-                }
-              />
-            )}
-          </article>
+            idea={idea}
+            selected={e.selected.has(iid(idea.id))}
+            lingering={e.lingering.has(idea.id)}
+            trashed={
+              !!idea.deleted_at || folderTrashed(e.folders, idea.folder_id)
+            }
+            draggable={e.canDrag}
+            query={e.query}
+            api={api}
+          />
         ))}
-        {!e.order.length && (
-          <div className="empty">
-            <h2>
-              {e.folderId !== undefined
-                ? "폴더가 비어 있습니다"
-                : "아이디어가 없습니다"}
-            </h2>
-          </div>
-        )}
+        {!e.order.length && <EmptyList e={e} onSearchAll={onSearchAll} />}
         <div className="explorer-blank" aria-hidden="true" />
       </div>
       {rect && (

@@ -7,6 +7,11 @@ import {
   driveSessionAccount,
   subscribeDriveSession,
 } from "./drive";
+import {
+  keepForeignFolders,
+  type FolderCache as Cache,
+  type Settled,
+} from "./draft-merge";
 import { FolderRepository } from "./folder-repository";
 import { type Folder, validateFolders } from "./folders";
 import { canonical, digest } from "./integrity";
@@ -14,12 +19,6 @@ import { localDb } from "./local-db";
 import { registerFolderWrites } from "./folder-sync-gate";
 import { afterPaint } from "./paint";
 
-type Pending = { folder: Folder; parent: string | null; seq: number };
-type Cache = {
-  folders: Folder[];
-  pending: Record<string, Pending>;
-  heads: Record<string, string>;
-};
 const empty = (): Cache => ({ folders: [], pending: {}, heads: {} });
 export const demoFolderKey = "ideadock:folders:demo:v2";
 export function useFolders(account: string | undefined) {
@@ -35,6 +34,8 @@ export function useFolders(account: string | undefined) {
     initialized = useRef(false),
     sequence = useRef(0),
     applied = useRef<{ rows: unknown; sequence: number } | null>(null),
+    // See keepForeignFolders.
+    settled = useRef<Settled>({}),
     disk = useRef(Promise.resolve());
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const syncRef = useRef<() => Promise<void>>(async () => {});
@@ -51,9 +52,14 @@ export function useFolders(account: string | undefined) {
     if (who === "demo")
       localStorage.setItem(demoFolderKey, JSON.stringify(value));
     else {
+      const finished = { ...settled.current };
       disk.current = disk.current
         .catch(() => {})
-        .then(() => localDb.set(`${driveCacheKey(who)}:folders:v2`, value));
+        .then(() =>
+          localDb.update<Cache>(`${driveCacheKey(who)}:folders:v2`, (stored) =>
+            keepForeignFolders(stored, value, finished),
+          ),
+        );
       await disk.current;
     }
   }
@@ -148,6 +154,7 @@ export function useFolders(account: string | undefined) {
         const latest = cache.current.pending[p.folder.id];
         cache.current.heads[p.folder.id] = saved.head;
         if (latest?.seq === p.seq) {
+          settled.current[p.folder.id] = p.folder.updated_at;
           delete cache.current.pending[p.folder.id];
           cache.current.folders = cache.current.folders.map((f) =>
             f.id === saved.folder.id ? saved.folder : f,
@@ -194,6 +201,7 @@ export function useFolders(account: string | undefined) {
     initialized.current = false;
     busy.current = false;
     applied.current = null;
+    settled.current = {};
     cache.current = empty();
     setConflicts([]);
     setError("");
@@ -372,6 +380,8 @@ export function useFolders(account: string | undefined) {
       head: await repo.append(restored, row.head, merged),
     };
     if (epoch !== generation.current) return;
+    const dropped = cache.current.pending[id];
+    if (dropped) settled.current[id] = dropped.folder.updated_at;
     delete cache.current.pending[id];
     cache.current.heads[id] = saved.head;
     cache.current.folders = cache.current.folders
