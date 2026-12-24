@@ -32,13 +32,12 @@ import {
 import { useLegacyIdeas } from "./use-legacy-ideas";
 import { waitForFolderWrites } from "./folder-sync-gate";
 import { afterPaint } from "./paint";
+import {
+  keepForeignIdeas,
+  type IdeaCache as Cache,
+  type Settled,
+} from "./draft-merge";
 
-type Pending = { idea: Idea; parent: string | null; seq: number };
-type Cache = {
-  ideas: Idea[];
-  pending: Record<string, Pending>;
-  heads: Record<string, string>;
-};
 /** Account id holding a usable Drive token; null while a reconnect is needed. */
 export function useDriveSession() {
   return useSyncExternalStore(
@@ -74,6 +73,8 @@ export function useDriveIdeas() {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const disk = useRef(Promise.resolve());
   const branches = useRef<Record<string, Revision[]>>({});
+  // See keepForeignIdeas.
+  const settled = useRef<Settled>({});
   const idleWaiters = useRef<(() => void)[]>([]);
   const publish = useCallback(() => {
     revision.current++;
@@ -83,13 +84,18 @@ export function useDriveIdeas() {
     const account = owner.current;
     if (!account || !initialized.current) return;
     const snapshot = structuredClone(cache.current);
+    const finished = { ...settled.current };
     if (account === "demo") {
       // Keep the established demo format readable by the old release.
       localStorage.setItem("ideadock:data:demo", JSON.stringify(snapshot));
     } else {
       disk.current = disk.current
         .catch(() => {})
-        .then(() => localDb.set(driveCacheKey(account), snapshot));
+        .then(() =>
+          localDb.update<Cache>(driveCacheKey(account), (stored) =>
+            keepForeignIdeas(stored, snapshot, finished),
+          ),
+        );
       await disk.current;
     }
   }, []);
@@ -170,6 +176,7 @@ export function useDriveIdeas() {
     }
     busy.current = true;
     const generation = epoch.current;
+    let blocked = false;
     try {
       await persist(); // Never send a draft before durable local storage succeeds.
       await waitForFolderWrites(owner.current!);
@@ -183,6 +190,7 @@ export function useDriveIdeas() {
           const current = cache.current.pending[id];
           cache.current.heads[id] = saved.head;
           if (current?.seq === p.seq) {
+            settled.current[id] = current.idea.updated_at;
             delete cache.current.pending[id];
             cache.current.ideas = cache.current.ideas.map((i) =>
               i.id === id ? saved.idea : i,
@@ -203,6 +211,9 @@ export function useDriveIdeas() {
             setError(
               "다른 기기의 변경 내용이 있습니다. 서버 버전과 내 초안을 확인해 주세요.",
             );
+            // Only this idea waits for a decision; the others still save.
+            blocked = true;
+            continue;
           } else if (e instanceof DriveAuthError) {
             report(e);
             return;
@@ -211,7 +222,9 @@ export function useDriveIdeas() {
           return;
         }
       }
-      if (epoch.current === generation) {
+      if (epoch.current === generation && blocked)
+        setStatus("초안 보관됨 · 재시도 필요");
+      else if (epoch.current === generation) {
         setStatus(
           Object.keys(cache.current.pending).length
             ? "변경 내용 대기 중"
@@ -234,17 +247,19 @@ export function useDriveIdeas() {
   useEffect(() => {
     if (workerAuthEnabled) {
       // Do not show an old account's cached documents before cookie identity is verified.
-      void restoreWorkerSession().then((verified) => {
-        if (verified) setUser(verified);
-        setRestored(true);
-      }).catch((error) => {
-        // Transient auth-service outages must not hide locally saved drafts.
-        // A verified 401 is handled as "not logged in" above, not as an outage.
-        const remembered = rememberedDriveUser();
-        if (remembered) setUser(remembered);
-        report(error);
-        setRestored(true);
-      });
+      void restoreWorkerSession()
+        .then((verified) => {
+          if (verified) setUser(verified);
+          setRestored(true);
+        })
+        .catch((error) => {
+          // Transient auth-service outages must not hide locally saved drafts.
+          // A verified 401 is handled as "not logged in" above, not as an outage.
+          const remembered = rememberedDriveUser();
+          if (remembered) setUser(remembered);
+          report(error);
+          setRestored(true);
+        });
       return;
     }
     // Legacy Pages mode: open the last cached workspace without reauthorizing.
@@ -291,6 +306,7 @@ export function useDriveIdeas() {
     initialized.current = false;
     cache.current = { ideas: [], pending: {}, heads: {} };
     branches.current = {};
+    settled.current = {};
     applied.current = null;
     setConflicts([]);
     publish();
@@ -340,7 +356,9 @@ export function useDriveIdeas() {
     const run = () => {
       if (document.hidden) return;
       if (workerAuthEnabled && !linked.current)
-        void restoreWorkerSession().then(() => sync()).catch(report);
+        void restoreWorkerSession()
+          .then(() => sync())
+          .catch(report);
       else void sync().catch(report);
     };
     const interval = setInterval(run, 15000);
@@ -433,6 +451,8 @@ export function useDriveIdeas() {
         await repo.current.join(row);
         if (epoch.current !== generation) return;
       }
+      const dropped = cache.current.pending[id];
+      if (dropped) settled.current[id] = dropped.idea.updated_at;
       delete cache.current.pending[id];
       delete branches.current[id];
       cache.current.ideas = cache.current.ideas
@@ -509,7 +529,12 @@ export function useDriveIdeas() {
       await persist();
       if (!demo) {
         if (workerAuthEnabled) {
-          try { await logoutWorkerSession(); } catch (error) { report(error); return; }
+          try {
+            await logoutWorkerSession();
+          } catch (error) {
+            report(error);
+            return;
+          }
         } else forgetDriveUser();
       }
       setUser(null);

@@ -69,9 +69,7 @@ const lines = (page: Page, title: string) =>
     );
   });
 
-test("summaries are compact and the list hides dates", async ({
-  page,
-}) => {
+test("summaries are compact and the list hides dates", async ({ page }) => {
   await open(page);
   await expect(page.locator("article.idea-row")).toHaveCount(6);
 

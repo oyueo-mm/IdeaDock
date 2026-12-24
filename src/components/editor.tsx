@@ -24,8 +24,9 @@ import {
   Link2,
 } from "lucide-react";
 import { useState } from "react";
+import { askText } from "./dialogs";
 import { imageUrl } from "@/lib/images";
-import type { IdeaImage } from "@/lib/model";
+import { normalizeIdeaUrl, type IdeaImage } from "@/lib/model";
 function InlineImage({ node, extension, deleteNode }: NodeViewProps) {
   const [url, setUrl] = useState("");
   const path = String(node.attrs.storage_path || "");
@@ -107,11 +108,13 @@ export default function Editor({
   onChange,
   onFiles,
   onZoom,
+  onError,
 }: {
   content: Record<string, unknown>;
   onChange: (json: Record<string, unknown>, text: string) => void;
   onFiles: (files: File[]) => Promise<IdeaImage[]>;
   onZoom: (url: string) => void;
+  onError: (text: string) => void;
 }) {
   // Documents this editor emitted itself. Saves can hand an older one back as
   // `content` while typing continues; resetting to it would move the cursor
@@ -184,6 +187,40 @@ export default function Editor({
       editor.commands.setContent(content, { emitUpdate: false });
   }, [content, editor]);
   if (!editor) return <div className="editor-loading">편집기 준비 중…</div>;
+  async function editLink() {
+    if (!editor) return;
+    const existing = String(editor.getAttributes("link").href ?? "");
+    const answer = await askText({
+      title: existing ? "링크 수정" : "링크 삽입",
+      label: "웹사이트 주소",
+      value: existing,
+      placeholder: "https://",
+      confirmLabel: existing ? "저장" : "삽입",
+      body: existing ? "주소를 비우면 링크가 제거됩니다." : undefined,
+      optional: !!existing,
+    });
+    if (answer === null || editor.isDestroyed) return;
+    const chain = editor.chain().focus();
+    if (!answer) {
+      chain.extendMarkRange("link").unsetLink().run();
+      return;
+    }
+    const href = normalizeIdeaUrl(answer);
+    if (!href) {
+      onError("올바른 웹사이트 주소를 입력해 주세요.");
+      return;
+    }
+    // Without a selection there is no text to link, so the address is inserted.
+    if (editor.state.selection.empty && !existing)
+      chain
+        .insertContent({
+          type: "text",
+          text: href,
+          marks: [{ type: "link", attrs: { href } }],
+        })
+        .run();
+    else chain.extendMarkRange("link").setLink({ href }).run();
+  }
   const tools = [
     {
       label: "굵게",
@@ -250,13 +287,9 @@ export default function Editor({
         <button
           type="button"
           aria-label="본문 링크 삽입"
-          title="선택한 글에 링크"
-          onClick={() => {
-            const url = window.prompt("HTTP 또는 HTTPS 주소");
-            if (url && /^https?:\/\//i.test(url)) {
-              editor.chain().focus().setLink({ href: url }).run();
-            }
-          }}
+          title="링크"
+          aria-pressed={editor.isActive("link")}
+          onClick={() => void editLink()}
         >
           <Link2 size={16} />
         </button>

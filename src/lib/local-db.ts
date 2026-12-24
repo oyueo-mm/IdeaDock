@@ -36,6 +36,19 @@ export class LocalDatabase implements KeyValueStore {
         reject(tx.error ?? new Error("기기 저장 실패"));
     });
   }
+  /** Reads and replaces one value in a single transaction, safe across tabs. */
+  async update<T>(key: string, change: (stored: T | undefined) => T) {
+    const db = await this.open();
+    return new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("kv", "readwrite");
+      const store = tx.objectStore("kv");
+      const request = store.get(key);
+      request.onsuccess = () => store.put(change(request.result), key);
+      tx.oncomplete = () => resolve();
+      tx.onabort = tx.onerror = () =>
+        reject(tx.error ?? new Error("기기 저장 실패"));
+    });
+  }
   async entries<T>(prefix: string): Promise<[string, T][]> {
     const db = await this.open();
     return new Promise((resolve, reject) => {

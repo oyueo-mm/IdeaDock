@@ -29,6 +29,13 @@ vi.mock("../src/lib/local-db", () => ({
       if (state.writeFailure) throw new Error("quota exceeded");
       state.disk.set(key, structuredClone(value));
     },
+    update: async (key: string, change: (stored: unknown) => unknown) => {
+      if (state.writeFailure) throw new Error("quota exceeded");
+      state.disk.set(
+        key,
+        structuredClone(change(structuredClone(state.disk.get(key)))),
+      );
+    },
   },
 }));
 vi.mock("../src/lib/drive", () => ({

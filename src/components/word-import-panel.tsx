@@ -1,4 +1,5 @@
 "use client";
+import { askText } from "./dialogs";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
@@ -450,11 +451,13 @@ export default function WordImportPanel({
                                     .map(nodeText)
                                     .join("\n");
                                 const title =
-                                  window.prompt(
-                                    "분리한 항목 제목",
-                                    nodeText(after[0]).slice(0, 80) ||
+                                  (await askText({
+                                    title: "항목 분리",
+                                    label: "분리한 항목 제목",
+                                    value:
+                                      nodeText(after[0]).slice(0, 80) ||
                                       c.idea.title,
-                                  ) || c.idea.title;
+                                  })) || c.idea.title;
                                 const next = {
                                   ...structuredClone(c),
                                   key: newKey,

@@ -3,7 +3,7 @@
 import { chromium } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 
-const primary = "#486a91";
+const primary = "#3c6494";
 // An idea (spark) resting on a dock (tray), drawn on a 512 grid.
 const glyph = `<path d="M256 104Q268 190 352 202Q268 214 256 300Q244 214 160 202Q244 190 256 104Z" fill="#fff"/>
 <rect x="140" y="340" width="232" height="40" rx="20" fill="#fff"/>`;

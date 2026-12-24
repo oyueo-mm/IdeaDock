@@ -1,4 +1,4 @@
-import { createIdea, openNav } from "./helpers";
+import { createIdea, openNav, settled } from "./helpers";
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 test.beforeEach(async ({ page }) => {
@@ -89,6 +89,7 @@ test("workspace and editor pass automated WCAG checks", async ({ page }) => {
   await expect(
     page.getByRole("textbox", { name: "아이디어 본문" }),
   ).toBeVisible();
+  await settled(page);
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
     .analyze();
@@ -97,6 +98,7 @@ test("workspace and editor pass automated WCAG checks", async ({ page }) => {
   await page.reload();
   await page.getByRole("button", { name: "체험 모드 열기" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await settled(page);
   const darkResults = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
     .analyze();
@@ -148,9 +150,7 @@ test("removed inputs and shortcuts, data menu, backup and offline notice", async
   page,
   context,
 }) => {
-  await expect(
-    page.locator(".quick-add, .search-field, .filter-tabs, kbd"),
-  ).toHaveCount(0);
+  await expect(page.locator(".quick-add, .filter-tabs, kbd")).toHaveCount(0);
   const ignored = await page.evaluate(() =>
     [
       { key: "n" },
@@ -247,7 +247,8 @@ test("JSON import validates in an accessible modal without changing existing dat
   expect(
     await page.evaluate(() => localStorage.getItem("ideadock:data:demo")),
   ).toBe(before);
-  const check = async () =>
+  const check = async () => {
+    await settled(page);
     expect(
       (
         await new AxeBuilder({ page })
@@ -255,6 +256,7 @@ test("JSON import validates in an accessible modal without changing existing dat
           .analyze()
       ).violations,
     ).toEqual([]);
+  };
   await check();
   await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
   await check();
@@ -308,9 +310,13 @@ test("image paste/upload, enlargement and deletion", async ({ page }) => {
   await expect(thumbnail).toHaveCount(0);
 });
 
-test("details appear only for selection, quick capture stays in the list", async ({ page }, testInfo) => {
+test("details appear only for selection, quick capture stays in the list", async ({
+  page,
+}, testInfo) => {
   const details = page.getByRole("complementary", { name: "아이디어 상세" });
-  const toggle = page.getByRole("button", { name: "오른쪽 패널 열기 또는 접기" });
+  const toggle = page.getByRole("button", {
+    name: "오른쪽 패널 열기 또는 접기",
+  });
   await expect(details).toHaveCount(0);
   await expect(toggle).toHaveCount(0);
   await createIdea(page, "패널 테스트");
@@ -321,7 +327,9 @@ test("details appear only for selection, quick capture stays in the list", async
   await expect(capture).toBeVisible();
   await capture.fill("즉시 추가한 아이디어");
   await capture.press("Enter");
-  const row = page.getByRole("article").filter({ hasText: "즉시 추가한 아이디어" });
+  const row = page
+    .getByRole("article")
+    .filter({ hasText: "즉시 추가한 아이디어" });
   await expect(row).toBeVisible();
   await expect(details).toHaveCount(0);
   await row.locator(".idea-summary").click();

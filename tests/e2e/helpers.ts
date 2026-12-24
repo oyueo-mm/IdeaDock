@@ -26,3 +26,22 @@ export async function openData(page: Page) {
   if ((await toggle.getAttribute("aria-expanded")) !== "true")
     await toggle.click();
 }
+/** Fills and confirms the in-app text dialog opened by the previous step. */
+export async function answer(page: Page, text: string) {
+  const dialog = page.locator(".ask-dialog");
+  await dialog.getByRole("textbox").fill(text);
+  await dialog.locator("button[type=submit]").click();
+  await expect(dialog).toHaveCount(0);
+}
+/** Waits for color fades to end, so contrast is measured on final colors. */
+export async function settled(page: Page) {
+  await page.evaluate(async () => {
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await Promise.allSettled(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getTiming().iterations !== Infinity)
+        .map((a) => a.finished),
+    );
+  });
+}

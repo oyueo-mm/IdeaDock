@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { mockDrive } from "../support/mock-drive";
 import { docxFixture } from "../support/docx-fixture";
-import { createIdea, openData, openNav } from "./helpers";
+import { answer, createIdea, openData, openNav } from "./helpers";
 test.skip(process.env.IDEADOCK_E2E_DRIVE !== "1", "Dedicated mock Drive build");
 async function connect(page: Page) {
   await page.goto("./");
@@ -22,10 +22,10 @@ test("folder changes persist across two sessions after an upload failure", async
   await connect(page);
   await openNav(page);
   api.rejectWrites(true);
-  page.once("dialog", (d) => d.accept("Drive 폴더"));
   await page
     .getByRole("button", { name: "새 폴더 만들기", exact: true })
     .click();
+  await answer(page, "Drive 폴더");
   await expect(
     page.getByRole("alert").filter({ hasText: /503/ }),
   ).toBeVisible();
@@ -40,18 +40,18 @@ test("folder changes persist across two sessions after an upload failure", async
     page.getByText("미저장 폴더 변경 1개", { exact: true }),
   ).toHaveCount(0);
   await openNav(page);
-  page.once("dialog", (d) => d.accept("상위 폴더"));
   await page
     .getByRole("button", { name: "새 폴더 만들기", exact: true })
     .click();
+  await answer(page, "상위 폴더");
   await expect(page.getByText(/미저장 폴더 변경/)).toHaveCount(0);
   await page
     .locator(".folder-list-row")
     .filter({ hasText: "Drive 폴더" })
     .locator(".idea-summary")
     .click();
-  page.once("dialog", (d) => d.accept("Drive 폴더 수정"));
   await page.getByRole("button", { name: "이름 변경", exact: true }).click();
+  await answer(page, "Drive 폴더 수정");
   await expect(page.getByText(/미저장 폴더 변경/)).toHaveCount(0);
   await page.getByRole("button", { name: "이동", exact: true }).click();
   await page
@@ -111,6 +111,11 @@ test("Word import recovers a lost upload reply by itself, rechecks images and sk
   await page
     .getByRole("button", { name: "상세 패널 닫기", exact: true })
     .click();
+  // Counted, not assumed: autosave may store the title before the body is typed.
+  const revisions = () =>
+    [...api.files.values()].filter((f) => f.appProperties.kind === "revision")
+      .length;
+  const before = revisions();
   const original = [...api.files.values()]
     .find((f) => f.appProperties.kind === "revision")!
     .bytes.toString();
@@ -145,9 +150,7 @@ test("Word import recovers a lost upload reply by itself, rechecks images and sk
       exact: true,
     }),
   ).toHaveCount(0);
-  expect(
-    [...api.files.values()].filter((f) => f.appProperties.kind === "revision"),
-  ).toHaveLength(3);
+  expect(revisions()).toBe(before + 2);
   expect(
     [...api.files.values()].filter((f) => f.appProperties.kind === "image"),
   ).toHaveLength(1);
@@ -170,7 +173,5 @@ test("Word import recovers a lost upload reply by itself, rechecks images and sk
       exact: true,
     }),
   ).toBeDisabled();
-  expect(
-    [...api.files.values()].filter((f) => f.appProperties.kind === "revision"),
-  ).toHaveLength(3);
+  expect(revisions()).toBe(before + 2);
 });

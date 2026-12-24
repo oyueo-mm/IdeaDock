@@ -1,0 +1,246 @@
+// Renders the README pictures and the social preview from invented sample data
+// in throwaway browser contexts. Build and start the app first:
+//   npm run build && npm run start
+//   node scripts/generate-screenshots.mjs [http://127.0.0.1:3000/IdeaDock/]
+import { chromium } from "@playwright/test";
+import { mkdir, readFile } from "node:fs/promises";
+
+const url = process.argv[2] ?? "http://127.0.0.1:3000/IdeaDock/";
+const out = "docs/images";
+const now = Date.now();
+const T = (h) => new Date(now - h * 36e5).toISOString();
+const art = (a, b, s) =>
+  "data:image/svg+xml;base64," +
+  Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300"><rect width="480" height="300" fill="${a}"/>${s.replace(/B/g, b)}</svg>`,
+  ).toString("base64");
+const imgs = {
+  book: art(
+    "#dfe9f5",
+    "#3c6494",
+    '<g fill="B"><rect x="130" y="70" width="34" height="160" rx="5"/><rect x="172" y="90" width="28" height="140" rx="5" opacity=".7"/><rect x="208" y="60" width="42" height="170" rx="5" opacity=".85"/><rect x="258" y="100" width="26" height="130" rx="5" opacity=".55"/><rect x="296" y="78" width="36" height="154" rx="5" transform="rotate(-12 314 230)"/><rect x="100" y="232" width="280" height="9" rx="4"/></g>',
+  ),
+  map: art(
+    "#e1f3ec",
+    "#2f8466",
+    '<path d="M0 210Q120 130 220 190T480 120" fill="none" stroke="#fff" stroke-width="30"/><path d="M60 0Q150 120 130 300" fill="none" stroke="#fff" stroke-width="18"/><path d="M40 196Q140 140 230 188T330 160" fill="none" stroke="B" stroke-width="6" stroke-dasharray="2 14" stroke-linecap="round"/><path d="M330 158c-30-40-32-52-32-62a32 32 0 0 1 64 0c0 10-2 22-32 62z" fill="B"/><circle cx="330" cy="96" r="12" fill="#fff"/>',
+  ),
+  timer: art(
+    "#fbf0db",
+    "#c08a35",
+    '<circle cx="240" cy="160" r="86" fill="#fff"/><circle cx="240" cy="160" r="86" fill="none" stroke="B" stroke-width="12"/><path d="M240 160V74A86 86 0 0 1 320 190Z" fill="B" opacity=".45"/><rect x="222" y="42" width="36" height="20" rx="6" fill="B"/>',
+  ),
+};
+const doc = (...c) => ({ type: "doc", content: c });
+const p = (t) => ({ type: "paragraph", content: [{ type: "text", text: t }] });
+const h = (t) => ({
+  type: "heading",
+  attrs: { level: 2 },
+  content: [{ type: "text", text: t }],
+});
+const todo = (...xs) => ({
+  type: "taskList",
+  content: xs.map(([t, c]) => ({
+    type: "taskItem",
+    attrs: { checked: c },
+    content: [p(t)],
+  })),
+});
+let n = 0;
+const mk = (title, plain, o = {}) => ({
+  id: `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}`,
+  user_id: "demo",
+  title,
+  content: o.content || doc(p(plain)),
+  plain_text: plain,
+  is_completed: !!o.done,
+  is_pinned: !!o.pin,
+  created_at: T(n * 30 + 40),
+  updated_at: T(n * 3),
+  deleted_at: null,
+  completed_at: o.done ? T(5) : null,
+  version: 1,
+  tags: o.tags || [],
+  links: (o.links || []).map(([l, u, t], i) => ({
+    id: `l${n}${i}`,
+    label: l,
+    url: u,
+    type: t || "website",
+  })),
+  images: o.img
+    ? [
+        {
+          id: `i${n}`,
+          original_filename: "sketch.png",
+          storage_path: "IMG:" + o.img,
+        },
+      ]
+    : [],
+  improvements: (o.notes || []).map(([t, d], i) => ({
+    id: `n${n}${i}`,
+    text: t,
+    is_done: d,
+    created_at: T(20),
+    updated_at: T(20),
+    completed_at: d ? T(9) : null,
+  })),
+  checkpoints: [],
+});
+const ideas = [
+  mk(
+    "독서 기록 앱",
+    "읽은 책과 문장을 한 줄로 남기고, 달마다 책장으로 모아 보는 앱.",
+    {
+      pin: 1,
+      img: "book",
+      tags: ["앱", "교육"],
+      links: [
+        ["GitHub 저장소", "https://github.com/example/bookshelf", "github"],
+        ["참고한 디자인", "https://example.com/"],
+      ],
+      notes: [
+        ["바코드로 책 추가", true],
+        ["월간 책장 이미지로 저장", false],
+        ["글귀 검색", false],
+      ],
+      content: doc(
+        p("읽은 책과 문장을 한 줄로 남기고, 달마다 책장으로 모아 보는 앱."),
+        h("첫 버전에 넣을 것"),
+        todo(
+          ["책 제목과 한 줄 감상", true],
+          ["표지 이미지 붙여넣기", true],
+          ["월별 책장 보기", false],
+        ),
+        h("왜 만드나"),
+        p(
+          "책은 읽었는데 무엇이 좋았는지 기억나지 않을 때가 많다. 기록이 쉬워야 계속 쓴다.",
+        ),
+      ),
+    },
+  ),
+  mk("동네 산책 지도", "걷기 좋은 길을 저장하고 계절마다 사진을 남긴다.", {
+    img: "map",
+    tags: ["생활", "지도"],
+    notes: [["비 오는 날 코스", false]],
+  }),
+  mk(
+    "요리 타이머 세 개 동시에",
+    "국, 밥, 반찬 시간을 한 화면에서 보고 손이 젖어도 크게 눌러 멈춘다.",
+    { img: "timer", tags: ["앱", "생활"] },
+  ),
+  mk("회의록 세 줄 요약 양식", "결정한 것, 할 일, 다음 질문만 남기는 회의록.", {
+    tags: ["업무"],
+  }),
+  mk(
+    "이웃과 공구 나눠 쓰기",
+    "드릴이나 사다리처럼 일 년에 한 번 쓰는 물건을 빌려주는 게시판.",
+    { tags: ["생활", "서비스"] },
+  ),
+  mk("코드 리뷰 체크리스트", "자주 놓치는 항목을 모아 리뷰 전에 훑어본다.", {
+    tags: ["업무", "개발"],
+    links: [["저장소", "https://github.com/example/review", "github"]],
+  }),
+  mk("주말 목공 선반 도면", "거실 창가에 놓을 3단 선반. 폭 90cm.", {
+    tags: ["생활"],
+  }),
+  mk(
+    "개인 홈페이지 새로 만들기",
+    "작업물 세 개만 크게 보여 주는 한 장짜리 페이지.",
+    { done: 1, tags: ["개발"] },
+  ),
+];
+
+await mkdir(out, { recursive: true });
+const browser = await chromium.launch();
+try {
+  // The app stores PNG, so the drawings are rendered once.
+  const canvas = await browser.newPage({
+    viewport: { width: 480, height: 300 },
+  });
+  for (const key in imgs) {
+    await canvas.setContent(
+      `<style>body{margin:0}img{display:block}</style><img src="${imgs[key]}">`,
+    );
+    await canvas.locator("img").evaluate((img) => img.decode());
+    imgs[key] =
+      `data:image/png;base64,${(await canvas.screenshot()).toString("base64")}`;
+  }
+  await canvas.close();
+  for (const idea of ideas)
+    for (const image of idea.images)
+      image.storage_path = imgs[image.storage_path.slice(4)];
+
+  async function open(theme, mobile) {
+    const context = await browser.newContext({
+      viewport: mobile
+        ? { width: 390, height: 780 }
+        : { width: 1360, height: 850 },
+      deviceScaleFactor: 2,
+      isMobile: mobile,
+      hasTouch: mobile,
+      locale: "ko-KR",
+      timezoneId: "Asia/Seoul",
+    });
+    await context.addInitScript(
+      ([data, value]) => {
+        localStorage.setItem("ideadock:data:demo", data);
+        localStorage.setItem("ideadock:theme", value);
+      },
+      [JSON.stringify({ ideas, pending: {}, heads: {} }), theme],
+    );
+    const page = await context.newPage();
+    await page.goto(url);
+    await page.getByRole("button", { name: "체험 모드 열기" }).click();
+    await page.getByRole("button", { name: "체험 데이터 안내 닫기" }).click();
+    return page;
+  }
+  async function shot(page, name) {
+    await page.evaluate(() => document.fonts.ready);
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${out}/${name}.png` });
+  }
+  for (const theme of ["light", "dark"]) {
+    const page = await open(theme, false);
+    await page.getByRole("button", { name: "카드로 보기" }).click();
+    await shot(page, `cards-${theme}`);
+    await page.getByRole("button", { name: "목록으로 보기" }).click();
+    await page.locator(".idea-summary").first().click();
+    await shot(page, `workspace-${theme}`);
+    const phone = await open(theme, true);
+    await shot(phone, `mobile-list-${theme}`);
+    await phone.locator(".idea-summary").first().click();
+    await shot(phone, `mobile-detail-${theme}`);
+    await page.context().close();
+    await phone.context().close();
+  }
+
+  // Social preview: name and promise beside a crop of the real workspace.
+  const font = (
+    await readFile(
+      "node_modules/pretendard/dist/web/variable/woff2/PretendardVariable.woff2",
+    )
+  ).toString("base64");
+  const picture = (await readFile(`${out}/workspace-light.png`)).toString(
+    "base64",
+  );
+  const mark = await readFile("public/icons/icon.svg", "utf8");
+  const card = await browser.newPage({
+    viewport: { width: 1280, height: 640 },
+  });
+  await card.setContent(`<style>
+    @font-face{font-family:P;src:url(data:font/woff2;base64,${font});font-weight:45 920}
+    body{margin:0;width:1280px;height:640px;overflow:hidden;position:relative;background:#e8eff8;color:#1a2230;font-family:P}
+    div{position:absolute;left:72px;top:176px;width:430px}
+    svg{width:76px;height:76px;display:block}
+    h1{margin:26px 0 14px;font-size:64px;letter-spacing:-.03em;line-height:1}
+    p{margin:0;font-size:27px;line-height:1.5;color:#46536a;word-break:keep-all}
+    img{position:absolute;left:560px;top:72px;width:1040px;border-radius:16px;box-shadow:0 24px 70px #1a223033}
+  </style><div>${mark}<h1>IdeaDock</h1><p>떠오른 생각을 한 줄로 기록하고, 차근차근 완성하세요.</p></div>
+  <img src="data:image/png;base64,${picture}">`);
+  await card.evaluate(() => document.fonts.ready);
+  await card.locator("img").evaluate((img) => img.decode());
+  await card.screenshot({ path: "public/og.png" });
+} finally {
+  await browser.close();
+}
