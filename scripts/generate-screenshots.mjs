@@ -2,8 +2,12 @@
 // in throwaway browser contexts. Build and start the app first:
 //   npm run build && npm run start
 //   node scripts/generate-screenshots.mjs [http://127.0.0.1:3000/IdeaDock/]
+// The animated demo also needs ffmpeg: on PATH, or its path in FFMPEG.
 import { chromium } from "@playwright/test";
-import { mkdir, readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const url = process.argv[2] ?? "http://127.0.0.1:3000/IdeaDock/";
 const out = "docs/images";
@@ -170,12 +174,14 @@ try {
     for (const image of idea.images)
       image.storage_path = imgs[image.storage_path.slice(4)];
 
-  async function open(theme, mobile) {
+  const settle = async (page) => {
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(260);
+  };
+  async function open(theme, { width, height, mobile = false, scale = 2 }) {
     const context = await browser.newContext({
-      viewport: mobile
-        ? { width: 390, height: 780 }
-        : { width: 1360, height: 850 },
-      deviceScaleFactor: 2,
+      viewport: { width, height },
+      deviceScaleFactor: scale,
       isMobile: mobile,
       hasTouch: mobile,
       locale: "ko-KR",
@@ -192,55 +198,215 @@ try {
     await page.goto(url);
     await page.getByRole("button", { name: "체험 모드 열기" }).click();
     await page.getByRole("button", { name: "체험 데이터 안내 닫기" }).click();
+    await settle(page);
     return page;
   }
-  async function shot(page, name) {
-    await page.evaluate(() => document.fonts.ready);
-    await page.mouse.move(0, 0);
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: `${out}/${name}.png` });
-  }
-  for (const theme of ["light", "dark"]) {
-    const page = await open(theme, false);
-    await page.getByRole("button", { name: "카드로 보기" }).click();
-    await shot(page, `cards-${theme}`);
-    await page.getByRole("button", { name: "목록으로 보기" }).click();
-    await page.locator(".idea-summary").first().click();
-    await shot(page, `workspace-${theme}`);
-    const phone = await open(theme, true);
-    await shot(phone, `mobile-list-${theme}`);
-    await phone.locator(".idea-summary").first().click();
-    await shot(phone, `mobile-detail-${theme}`);
-    await page.context().close();
-    await phone.context().close();
-  }
-
-  // Social preview: name and promise beside a crop of the real workspace.
+  const uri = (buffer) => `data:image/png;base64,${buffer.toString("base64")}`;
   const font = (
     await readFile(
       "node_modules/pretendard/dist/web/variable/woff2/PretendardVariable.woff2",
     )
   ).toString("base64");
-  const picture = (await readFile(`${out}/workspace-light.png`)).toString(
-    "base64",
-  );
   const mark = await readFile("public/icons/icon.svg", "utf8");
-  const card = await browser.newPage({
-    viewport: { width: 1280, height: 640 },
-  });
-  await card.setContent(`<style>
-    @font-face{font-family:P;src:url(data:font/woff2;base64,${font});font-weight:45 920}
-    body{margin:0;width:1280px;height:640px;overflow:hidden;position:relative;background:#e8eff8;color:#1a2230;font-family:P}
-    div{position:absolute;left:72px;top:176px;width:430px}
-    svg{width:76px;height:76px;display:block}
-    h1{margin:26px 0 14px;font-size:64px;letter-spacing:-.03em;line-height:1}
-    p{margin:0;font-size:27px;line-height:1.5;color:#46536a;word-break:keep-all}
-    img{position:absolute;left:560px;top:72px;width:1040px;border-radius:16px;box-shadow:0 24px 70px #1a223033}
-  </style><div>${mark}<h1>IdeaDock</h1><p>떠오른 생각을 한 줄로 기록하고, 차근차근 완성하세요.</p></div>
-  <img src="data:image/png;base64,${picture}">`);
-  await card.evaluate(() => document.fonts.ready);
-  await card.locator("img").evaluate((img) => img.decode());
-  await card.screenshot({ path: "public/og.png" });
+  /** Renders a composed picture with the app's own typeface. */
+  async function compose(path, width, height, html, scale = 2) {
+    const context = await browser.newContext({
+      viewport: { width, height },
+      deviceScaleFactor: scale,
+    });
+    const page = await context.newPage();
+    await page.setContent(
+      `<style>@font-face{font-family:P;src:url(data:font/woff2;base64,${font});font-weight:45 920}*{box-sizing:border-box}body{margin:0;width:${width}px;height:${height}px;position:relative;overflow:hidden;font-family:P}</style>${html}`,
+    );
+    await page.evaluate(() =>
+      Promise.all([
+        document.fonts.ready,
+        ...[...document.images].map((img) => img.decode()),
+      ]),
+    );
+    await page.screenshot({ path, omitBackground: true });
+    await context.close();
+  }
+
+  async function pictures(theme) {
+    const dark = theme === "dark";
+    const c = dark
+      ? { bg: "#1b2736", ink: "#eef2f8", soft: "#a9b8cc", edge: "#33445a" }
+      : { bg: "#dfe9f5", ink: "#1a2230", soft: "#46536a", edge: "#c3d2e4" };
+
+    const desk = await open(theme, { width: 1360, height: 850 });
+    await desk.locator(".idea-summary").first().click();
+    await desk.mouse.move(0, 0);
+    await settle(desk);
+    const workspace = uri(await desk.screenshot());
+    await desk.context().close();
+    const phone = await open(theme, { width: 390, height: 800, mobile: true });
+    await phone.getByRole("button", { name: "카드로 보기" }).click();
+    await settle(phone);
+    const mobile = uri(await phone.screenshot());
+    await phone.context().close();
+
+    await compose(
+      `${out}/hero-${theme}.png`,
+      1280,
+      784, // 24 of them empty, as space before the links
+      `<style>
+        main{position:absolute;inset:0 0 24px;background:${c.bg};border-radius:24px;overflow:hidden;color:${c.ink}}
+        header{position:absolute;left:64px;top:52px;display:flex;align-items:center;gap:22px}
+        header svg{width:78px;height:78px}
+        h1{margin:0;font-size:60px;letter-spacing:-.035em;line-height:1}
+        p{position:absolute;right:64px;top:56px;margin:0;text-align:right;font-size:26px;line-height:1.45;font-weight:560;color:${c.soft}}
+        .d{position:absolute;left:64px;top:180px;width:1010px;border-radius:14px;box-shadow:0 0 0 1px ${c.edge},0 30px 70px #0d182a40}
+        .m{position:absolute;right:64px;top:228px;width:266px;border-radius:30px;border:7px solid ${dark ? "#3b495b" : "#1a2230"};box-shadow:0 26px 60px #0d182a66}
+      </style><main><header>${mark}<h1>IdeaDock</h1></header><p>떠오른 생각을 한 줄로 기록하고,<br>차근차근 완성하세요.</p><img class="d" src="${workspace}"><img class="m" src="${mobile}"></main>`,
+    );
+
+    // Feature pictures: real screens, cropped until the text stays readable
+    // at half the README width.
+    const tile = async (name, size, act, clip) => {
+      const page = await open(theme, size);
+      await act(page);
+      await settle(page);
+      const crop = uri(await page.screenshot({ clip }));
+      await page.context().close();
+      await compose(
+        `${out}/${name}-${theme}.png`,
+        600,
+        400,
+        `<style>main{position:absolute;inset:0;background:${c.bg};border-radius:18px;overflow:hidden}
+        img{position:absolute;left:${Math.max(34, (600 - clip.width) / 2)}px;top:34px;width:${clip.width}px;border-radius:12px;box-shadow:0 0 0 1px ${c.edge},0 16px 40px #0d182a33}</style><main><img src="${crop}"></main>`,
+      );
+    };
+    const narrow = { width: 640, height: 700 };
+    const box = { x: 0, y: 0, width: 640, height: 460 };
+    await tile(
+      "search",
+      narrow,
+      (page) => page.getByRole("searchbox").fill("앱"),
+      box,
+    );
+    await tile(
+      "cards",
+      { width: 700, height: 700 },
+      (page) => page.getByRole("button", { name: "카드로 보기" }).click(),
+      { x: 0, y: 52, width: 700, height: 460 },
+    );
+    const side = { width: 1360, height: 850 };
+    const panel = async (page, tab) => {
+      await page.locator(".idea-summary").first().click();
+      await page.getByRole("button", { name: tab }).click();
+      await page.evaluate(() => document.activeElement?.blur());
+    };
+    const right = { x: 902, y: 52, width: 458, height: 460 };
+    await tile("improve", side, (page) => panel(page, /^개선/), right);
+    await tile(
+      "organize",
+      side,
+      async (page) => {
+        for (const name of ["앱", "생활", "업무"]) {
+          await page
+            .getByRole("button", { name: "새 폴더", exact: true })
+            .click();
+          await page.locator(".ask-dialog input").fill(name);
+          await page.locator(".ask-dialog button[type=submit]").click();
+        }
+        const rows = page.locator(
+          ".idea-row:not(.folder-list-row) .idea-summary",
+        );
+        await rows.nth(0).click();
+        await rows.nth(1).click({ modifiers: ["Control"] });
+        await page.mouse.move(0, 0);
+      },
+      { x: 0, y: 330, width: 760, height: 460 },
+    );
+    return workspace;
+  }
+
+  /** Types, writes and searches like a person, one frame per visible change. */
+  async function demo(theme) {
+    const page = await open(theme, { width: 1080, height: 660, scale: 1 });
+    const dir = await mkdtemp(join(tmpdir(), "ideadock-demo-"));
+    const list = [];
+    const frame = async (ms) => {
+      const file = join(dir, `${list.length / 2}.png`);
+      await page.screenshot({ path: file });
+      list.push(`file '${file}'`, `duration ${ms / 1000}`);
+    };
+    const type = async (text, ms) => {
+      for (const char of text) {
+        await page.keyboard.insertText(char);
+        await frame(ms);
+      }
+    };
+    await frame(900);
+    await page.locator(".quick-create input").click();
+    await type("계절마다 바꾸는 요리책", 85);
+    await frame(350);
+    await page.keyboard.press("Enter");
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await frame(1100);
+    await page
+      .locator(".idea-summary")
+      .filter({ hasText: "계절마다 바꾸는" })
+      .click();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(400);
+    await frame(600);
+    await page.locator(".tiptap").click();
+    await page.getByRole("button", { name: "체크리스트", exact: true }).click();
+    await page.mouse.move(0, 0);
+    await type("봄나물 다섯 가지", 65);
+    await page.keyboard.press("Enter");
+    await type("여름 국수 고르기", 65);
+    await frame(500);
+    await page.locator(".tiptap input[type=checkbox]").first().click();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(200);
+    await frame(1100);
+    await page.getByRole("searchbox").click();
+    await type("요리", 200);
+    await page.waitForTimeout(250);
+    await frame(1700);
+    await page.locator(".completion-check").first().click();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(250);
+    await frame(1800);
+    list.push(list.at(-2)); // the concat format ignores the last duration
+    await writeFile(join(dir, "list.txt"), list.join("\n"));
+    execFileSync(process.env.FFMPEG ?? "ffmpeg", [
+      ...["-y", "-loglevel", "error", "-f", "concat", "-safe", "0"],
+      ...["-i", join(dir, "list.txt"), "-fps_mode", "vfr", "-filter_complex"],
+      "split[a][b];[a]palettegen=max_colors=128:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle",
+      ...["-loop", "0", `${out}/demo-${theme}.gif`],
+    ]);
+    await rm(dir, { recursive: true });
+    await page.context().close();
+  }
+
+  const [workspace] = await Promise.all([
+    pictures("light"),
+    pictures("dark"),
+    demo("light"),
+    demo("dark"),
+  ]);
+
+  // Social preview: name and promise beside a crop of the real workspace.
+  await compose(
+    "public/og.png",
+    1280,
+    640,
+    `<style>
+      body{background:#e8eff8;color:#1a2230}
+      div{position:absolute;left:72px;top:176px;width:430px}
+      svg{width:76px;height:76px;display:block}
+      h1{margin:26px 0 14px;font-size:64px;letter-spacing:-.03em;line-height:1}
+      p{margin:0;font-size:27px;line-height:1.5;color:#46536a;word-break:keep-all}
+      img{position:absolute;left:560px;top:72px;width:1040px;border-radius:16px;box-shadow:0 24px 70px #1a223033}
+    </style><div>${mark}<h1>IdeaDock</h1><p>떠오른 생각을 한 줄로 기록하고, 차근차근 완성하세요.</p></div>
+    <img src="${workspace}">`,
+    1,
+  );
 } finally {
   await browser.close();
 }
