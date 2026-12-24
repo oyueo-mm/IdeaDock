@@ -7,6 +7,8 @@
   </picture>
 </a>
 
+<br>
+
 **[지금 써 보기](https://oyueo-mm.github.io/IdeaDock/)** &nbsp;·&nbsp; [직접 실행하기](docs/DEVELOPMENT.md) &nbsp;·&nbsp; [문서](docs/README.md)
 
 <sub>설치도 가입도 필요 없습니다. <b>체험 모드 열기</b>를 누르면 바로 쓸 수 있습니다.</sub>
