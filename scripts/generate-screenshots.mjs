@@ -249,9 +249,9 @@ try {
     await compose(
       `${out}/hero-${theme}.png`,
       1280,
-      760,
+      784, // 24 of them empty, as space before the links
       `<style>
-        main{position:absolute;inset:0;background:${c.bg};border-radius:24px;overflow:hidden;color:${c.ink}}
+        main{position:absolute;inset:0 0 24px;background:${c.bg};border-radius:24px;overflow:hidden;color:${c.ink}}
         header{position:absolute;left:64px;top:52px;display:flex;align-items:center;gap:22px}
         header svg{width:78px;height:78px}
         h1{margin:0;font-size:60px;letter-spacing:-.035em;line-height:1}
