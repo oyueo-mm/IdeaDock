@@ -310,6 +310,7 @@ try {
           await page.locator(".ask-dialog input").fill(name);
           await page.locator(".ask-dialog button[type=submit]").click();
         }
+        await settle(page); // the new folder is announced first
         const rows = page.locator("article.idea-row .idea-summary");
         await rows.nth(0).click();
         await rows.nth(1).click({ modifiers: ["Control"] });
